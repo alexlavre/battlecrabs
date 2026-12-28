@@ -1,0 +1,29 @@
+{
+  "name": "battlecrabs",
+  "version": "1.0.0",
+  "description": "3D browser multiplayer stealth-action crab game on a sunny Zelda-style deserted island",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev:server": "tsx watch server/index.ts",
+    "dev:client": "vite",
+    "build": "vite build && tsc -p tsconfig.server.json",
+    "start": "node dist-server/server/index.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "three": "^0.175.0",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.14.0",
+    "@types/three": "^0.175.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.6"
+  }
+}

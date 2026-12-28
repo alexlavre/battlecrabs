@@ -1,0 +1,133 @@
+import * as THREE from 'three';
+import { createStylizedMaterial, getWoodTexture } from './toonMaterials';
+
+const boxWoodMat = createStylizedMaterial(0x5b341b, { map: getWoodTexture(), roughness: 0.82 });
+const boxBrassMat = createStylizedMaterial(0xe3b13c, {
+  roughness: 0.3,
+  metalness: 0.78,
+  emissive: 0x5c3c08,
+  emissiveIntensity: 0.35,
+});
+const sgWoodMat = createStylizedMaterial(0x4a2512, { map: getWoodTexture(), roughness: 0.78 });
+const sgIronMat = createStylizedMaterial(0x282d35, { roughness: 0.35, metalness: 0.82 });
+const sgBrassMat = createStylizedMaterial(0xf0bd42, {
+  roughness: 0.25,
+  metalness: 0.85,
+  emissive: 0x704208,
+  emissiveIntensity: 0.4,
+});
+
+const ringGeo = new THREE.RingGeometry(0.95, 1.18, 24);
+ringGeo.rotateX(-Math.PI / 2);
+
+/**
+ * Small weathered pirate ammo treasure box scattered around the island.
+ */
+export function buildAmmoBoxVisual(): { group: THREE.Group; ring: THREE.Mesh } {
+  const group = new THREE.Group();
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.62, 0.78), boxWoodMat);
+  base.position.y = 0.31;
+  base.castShadow = true;
+  base.receiveShadow = true;
+
+  const lid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.39, 0.39, 1.15, 8, 1, false, 0, Math.PI),
+    boxWoodMat
+  );
+  lid.rotation.z = Math.PI / 2;
+  lid.position.y = 0.62;
+  lid.castShadow = true;
+
+  // Brass straps & glowing lock clasp
+  const strapL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.66, 0.82), boxBrassMat);
+  strapL.position.set(-0.34, 0.33, 0);
+  const strapR = strapL.clone();
+  strapR.position.x = 0.34;
+
+  const lock = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.24, 0.12), boxBrassMat);
+  lock.position.set(0, 0.56, 0.41);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xf6c445,
+    transparent: true,
+    opacity: 0.45,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.position.y = 0.06;
+
+  group.add(base, lid, strapL, strapR, lock, ring);
+  return { group, ring };
+}
+
+/**
+ * Detailed double-barrel / flared brass pirate blunderbuss shotgun model.
+ */
+export function buildBlunderbussShotgunModel(): THREE.Group {
+  const g = new THREE.Group();
+
+  // Heavy pirate shotgun stock & grip
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 0.65), sgWoodMat);
+  stock.position.set(0, -0.02, -0.18);
+  stock.rotation.x = 0.16;
+
+  const forend = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.13, 0.48), sgWoodMat);
+  forend.position.set(0, 0.04, 0.28);
+
+  // Twin side-by-side dark steel barrels
+  const barrelGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.92, 8);
+  barrelGeo.rotateX(Math.PI / 2);
+  const barrelL = new THREE.Mesh(barrelGeo, sgIronMat);
+  barrelL.position.set(-0.052, 0.12, 0.36);
+  const barrelR = new THREE.Mesh(barrelGeo, sgIronMat);
+  barrelR.position.set(0.052, 0.12, 0.36);
+
+  // Wide flared blunderbuss brass bell muzzle & barrel band
+  const flare = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.09, 0.18, 10), sgBrassMat);
+  flare.rotation.x = Math.PI / 2;
+  flare.position.set(0, 0.12, 0.82);
+
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.16, 0.08), sgBrassMat);
+  band.position.set(0, 0.1, 0.45);
+
+  g.add(stock, forend, barrelL, barrelR, flare, band);
+  return g;
+}
+
+/**
+ * Special hovering & rotating island Shotgun pickup with crimson-gold beacon!
+ */
+export function buildShotgunPickupVisual(): {
+  group: THREE.Group;
+  weaponPivot: THREE.Group;
+  ring: THREE.Mesh;
+} {
+  const group = new THREE.Group();
+
+  const weaponPivot = new THREE.Group();
+  weaponPivot.position.y = 1.05;
+  const gun = buildBlunderbussShotgunModel();
+  gun.scale.setScalar(1.65);
+  gun.rotation.z = 0.2;
+  weaponPivot.add(gun);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xff5647,
+    transparent: true,
+    opacity: 0.72,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.38, 28), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.07;
+
+  // Warm beacon point light so the rare shotgun stands out at golden hour!
+  const glow = new THREE.PointLight(0xff7742, 3.2, 8);
+  glow.position.set(0, 1.1, 0);
+
+  group.add(weaponPivot, ring, glow);
+  return { group, weaponPivot, ring };
+}

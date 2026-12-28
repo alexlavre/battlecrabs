@@ -1,0 +1,709 @@
+import * as THREE from 'three';
+import { getTerrainHeight } from '../../shared/worldData';
+import { addToonOutline, createToonMaterial } from './toonMaterials';
+
+interface Particle {
+  mesh: THREE.Mesh;
+  vx: number;
+  vy: number;
+  vz: number;
+  gravity: number;
+  life: number;
+  maxLife: number;
+  startScale: number;
+  endScale: number;
+  spin: number;
+  leaveSplatter?: boolean;
+}
+
+interface Tracer {
+  line: THREE.Mesh;
+  life: number;
+  maxLife: number;
+}
+
+interface GroundDecal {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+}
+
+interface RagdollBody {
+  mesh: THREE.Object3D;
+  limbs: THREE.Object3D[];
+  vx: number;
+  vy: number;
+  vz: number;
+  angX: number;
+  angY: number;
+  angZ: number;
+  radius: number;
+  bounces: number;
+  life: number;
+  maxLife: number;
+  isMainCorpse: boolean;
+}
+
+interface MuzzleFlash {
+  light: THREE.PointLight;
+  life: number;
+  maxLife: number;
+}
+
+const puffGeo = new THREE.DodecahedronGeometry(0.24, 0);
+const sparkGeo = new THREE.OctahedronGeometry(0.11, 0);
+const dropGeo = new THREE.SphereGeometry(0.14, 6, 5);
+const shardGeo = new THREE.TetrahedronGeometry(0.24, 0);
+const moundGeo = new THREE.ConeGeometry(0.75, 0.36, 9);
+moundGeo.translate(0, 0.14, 0);
+const splatterGeo = new THREE.CircleGeometry(0.45, 10);
+splatterGeo.rotateX(-Math.PI / 2);
+
+// Ragdoll shared crab piece geometries
+const ragBodyGeo = new THREE.SphereGeometry(0.68, 12, 8);
+ragBodyGeo.scale(1.18, 0.62, 0.94);
+const ragLegGeo = new THREE.CylinderGeometry(0.045, 0.075, 0.64, 6);
+ragLegGeo.translate(0, -0.32, 0);
+const ragClawGeo = new THREE.SphereGeometry(0.24, 8, 7);
+ragClawGeo.scale(1.1, 0.85, 1.35);
+const ragEyeGeo = new THREE.SphereGeometry(0.14, 8, 6);
+
+const sandMat = createToonMaterial(0xf5d287);
+const smokeMat = new THREE.MeshBasicMaterial({ color: 0xf4f1e6 });
+const darkSmokeMat = new THREE.MeshBasicMaterial({ color: 0x8e8980 });
+const flashMat = new THREE.MeshBasicMaterial({ color: 0xffe46b });
+const sparkMat = new THREE.MeshBasicMaterial({ color: 0xff922e });
+const splashMat = new THREE.MeshBasicMaterial({ color: 0xdffcff });
+
+// Violent stylized crimson & shell materials
+const goreBrightMat = createToonMaterial(0xd91c26);
+const goreDarkMat = createToonMaterial(0x8c0f18);
+const shellShardMat = createToonMaterial(0xf24a38);
+const ragLegMat = createToonMaterial(0xc82f22);
+const ragEyeMat = createToonMaterial(0xffffff);
+const ragPupilMat = new THREE.MeshBasicMaterial({ color: 0x160c0c });
+const splatterMat = new THREE.MeshBasicMaterial({
+  color: 0x9e131c,
+  transparent: true,
+  opacity: 0.78,
+  depthWrite: false,
+});
+
+const slashMat = new THREE.MeshBasicMaterial({
+  color: 0xffffff,
+  transparent: true,
+  opacity: 0.92,
+  side: THREE.DoubleSide,
+});
+const tracerMat = new THREE.MeshBasicMaterial({
+  color: 0xffef94,
+  transparent: true,
+  opacity: 0.95,
+});
+
+const featherGeo = new THREE.PlaneGeometry(0.32, 0.12);
+const featherWhiteMat = new THREE.MeshBasicMaterial({
+  color: 0xf4f0e8,
+  side: THREE.DoubleSide,
+});
+const featherGrayMat = new THREE.MeshBasicMaterial({
+  color: 0x5c636d,
+  side: THREE.DoubleSide,
+});
+
+export class ParticleSystem {
+  private readonly group = new THREE.Group();
+  private particles: Particle[] = [];
+  private tracers: Tracer[] = [];
+  private decals: GroundDecal[] = [];
+  private ragdolls: RagdollBody[] = [];
+  private flashes: MuzzleFlash[] = [];
+
+  constructor(scene: THREE.Scene) {
+    scene.add(this.group);
+  }
+
+  public spawnSandPuff(x: number, y: number, z: number, count = 4, power = 1): void {
+    for (let i = 0; i < count; i++) {
+      const mesh = new THREE.Mesh(puffGeo, sandMat);
+      const a = Math.random() * Math.PI * 2;
+      const spd = (1.2 + Math.random() * 2.4) * power;
+      mesh.position.set(x + Math.cos(a) * 0.25, y + 0.15, z + Math.sin(a) * 0.25);
+      this.group.add(mesh);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: (2.2 + Math.random() * 2.5) * power,
+        vz: Math.sin(a) * spd,
+        gravity: 11,
+        life: 0,
+        maxLife: 0.42 + Math.random() * 0.25,
+        startScale: 0.65 * power,
+        endScale: 0.05,
+        spin: 6,
+      });
+    }
+  }
+
+  public spawnWaterSplash(x: number, y: number, z: number, count = 4): void {
+    for (let i = 0; i < count; i++) {
+      const mesh = new THREE.Mesh(puffGeo, splashMat);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 1.0 + Math.random() * 2.0;
+      mesh.position.set(x, y + 0.1, z);
+      this.group.add(mesh);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 2.5 + Math.random() * 2.2,
+        vz: Math.sin(a) * spd,
+        gravity: 13,
+        life: 0,
+        maxLife: 0.45,
+        startScale: 0.55,
+        endScale: 0.05,
+        spin: 4,
+      });
+    }
+  }
+
+  public spawnPistolShot(
+    fx: number,
+    fy: number,
+    fz: number,
+    tx: number,
+    ty: number,
+    tz: number
+  ): void {
+    const start = new THREE.Vector3(fx, fy, fz);
+    const end = new THREE.Vector3(tx, ty, tz);
+    const dir = end.clone().sub(start).normalize();
+
+    // Dynamic golden flintlock muzzle flash light!
+    const light = new THREE.PointLight(0xffbe42, 7.5, 11);
+    light.position.set(fx, fy + 0.2, fz);
+    this.group.add(light);
+    this.flashes.push({ light, life: 0, maxLife: 0.095 });
+
+    // Punchy black-powder smoke plume + sparks spraying forward from barrel
+    for (let i = 0; i < 11; i++) {
+      const isFlash = i < 2;
+      const isSpark = i >= 2 && i < 6;
+      const mesh = new THREE.Mesh(
+        isSpark ? sparkGeo : puffGeo,
+        isFlash ? flashMat : isSpark ? sparkMat : i % 2 === 0 ? smokeMat : darkSmokeMat
+      );
+      const spread = isSpark ? 3.4 : 1.6;
+      const fwdPush = isSpark ? 5.5 + Math.random() * 4 : 1.8 + Math.random() * 2.2;
+      mesh.position.set(fx, fy, fz);
+      this.group.add(mesh);
+      this.particles.push({
+        mesh,
+        vx: dir.x * fwdPush + (Math.random() - 0.5) * spread,
+        vy: dir.y * fwdPush + (isSpark ? 1.5 : 1.1) + Math.random() * 1.4,
+        vz: dir.z * fwdPush + (Math.random() - 0.5) * spread,
+        gravity: isSpark ? 14 : -0.7,
+        life: 0,
+        maxLife: isFlash ? 0.11 : isSpark ? 0.26 : 0.72,
+        startScale: isFlash ? 1.35 : isSpark ? 0.9 : 0.65,
+        endScale: isFlash ? 0.1 : isSpark ? 0.05 : 2.1,
+        spin: isSpark ? 14 : 3,
+      });
+    }
+
+    // Crisp hot musket tracer streak
+    const dist = start.distanceTo(end);
+    if (dist > 0.2) {
+      const geo = new THREE.CylinderGeometry(0.055, 0.025, dist, 5);
+      geo.rotateX(Math.PI / 2);
+      const beam = new THREE.Mesh(geo, tracerMat.clone());
+      beam.position.copy(start).lerp(end, 0.5);
+      beam.lookAt(end);
+      this.group.add(beam);
+      this.tracers.push({ line: beam, life: 0, maxLife: 0.13 });
+    }
+  }
+
+  public spawnKnifeSlash(x: number, y: number, z: number, rotY: number): void {
+    const arcGeo = new THREE.RingGeometry(0.75, 1.95, 10, 1, -Math.PI * 0.4, Math.PI * 0.8);
+    arcGeo.rotateX(-Math.PI / 2);
+    const arc = new THREE.Mesh(arcGeo, slashMat.clone());
+    arc.position.set(x, y + 0.65, z);
+    arc.rotation.y = rotY;
+    this.group.add(arc);
+    this.tracers.push({ line: arc, life: 0, maxLife: 0.2 });
+  }
+
+  /**
+   * Violent crab death: launches an articulated tumbling ragdoll corpse + severed limbs,
+   * shell shards, and crimson splatter bursts along the kill impact vector!
+   */
+  /**
+   * Massive multi-pellet pirate blunderbuss shotgun blast!
+   */
+  public spawnShotgunBlast(
+    fx: number,
+    fy: number,
+    fz: number,
+    pellets: Array<{ toX: number; toY: number; toZ: number }>
+  ): void {
+    const start = new THREE.Vector3(fx, fy, fz);
+
+    // Big bright muzzle flash illumination
+    const light = new THREE.PointLight(0xff9b35, 11.5, 16);
+    light.position.set(fx, fy + 0.25, fz);
+    this.group.add(light);
+    this.flashes.push({ light, life: 0, maxLife: 0.13 });
+
+    // Heavy wide plume of smoke & fiery sparks
+    const mainEnd = pellets[0]
+      ? new THREE.Vector3(pellets[0].toX, pellets[0].toY, pellets[0].toZ)
+      : start.clone().add(new THREE.Vector3(0, 0, 1));
+    const dir = mainEnd.clone().sub(start).normalize();
+
+    for (let i = 0; i < 18; i++) {
+      const isFlash = i < 4;
+      const isSpark = i >= 4 && i < 10;
+      const mesh = new THREE.Mesh(
+        isSpark ? sparkGeo : puffGeo,
+        isFlash ? flashMat : isSpark ? sparkMat : i % 2 === 0 ? smokeMat : darkSmokeMat
+      );
+      const spread = isSpark ? 5.2 : 2.8;
+      const fwdPush = isSpark ? 7.5 + Math.random() * 5 : 2.2 + Math.random() * 3.0;
+      mesh.position.set(fx, fy, fz);
+      this.group.add(mesh);
+      this.particles.push({
+        mesh,
+        vx: dir.x * fwdPush + (Math.random() - 0.5) * spread,
+        vy: dir.y * fwdPush + (isSpark ? 1.8 : 1.3) + Math.random() * 1.6,
+        vz: dir.z * fwdPush + (Math.random() - 0.5) * spread,
+        gravity: isSpark ? 14 : -0.6,
+        life: 0,
+        maxLife: isFlash ? 0.14 : isSpark ? 0.3 : 0.85,
+        startScale: isFlash ? 1.65 : isSpark ? 1.05 : 0.85,
+        endScale: isFlash ? 0.1 : isSpark ? 0.05 : 2.6,
+        spin: isSpark ? 16 : 3,
+      });
+    }
+
+    // Render all 7 blazing pellet streaks fanning outward!
+    for (const p of pellets) {
+      const end = new THREE.Vector3(p.toX, p.toY, p.toZ);
+      const dist = start.distanceTo(end);
+      if (dist > 0.2) {
+        const geo = new THREE.CylinderGeometry(0.048, 0.022, dist, 5);
+        geo.rotateX(Math.PI / 2);
+        const beam = new THREE.Mesh(geo, tracerMat.clone());
+        beam.position.copy(start).lerp(end, 0.5);
+        beam.lookAt(end);
+        this.group.add(beam);
+        this.tracers.push({ line: beam, life: 0, maxLife: 0.16 });
+      }
+    }
+  }
+
+  /**
+   * Golden treasure burst when opening an ammo box or grabbing the special Shotgun!
+   */
+  public spawnGoldenBurst(x: number, y: number, z: number): void {
+    for (let i = 0; i < 16; i++) {
+      const mesh = new THREE.Mesh(sparkGeo, i % 2 === 0 ? flashMat : sparkMat);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 2.0 + Math.random() * 4.5;
+      mesh.position.set(x, y + 0.5, z);
+      this.group.add(mesh);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 3.5 + Math.random() * 4.2,
+        vz: Math.sin(a) * spd,
+        gravity: 11,
+        life: 0,
+        maxLife: 0.65 + Math.random() * 0.25,
+        startScale: 1.4,
+        endScale: 0.05,
+        spin: 12,
+      });
+    }
+  }
+
+  /**
+   * Non-lethal bullet or knife hit sparks (blood droplets + shell chips!).
+   */
+  public spawnHitSparks(
+    x: number,
+    y: number,
+    z: number,
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull'
+  ): void {
+    const count = weapon === 'shotgun' ? 18 : weapon === 'pistol' ? 12 : 9;
+    for (let i = 0; i < count; i++) {
+      const isShard = i % 3 === 0;
+      const mesh = new THREE.Mesh(isShard ? shardGeo : dropGeo, isShard ? shellShardMat : goreBrightMat);
+      mesh.position.set(x, y + 0.55, z);
+      this.group.add(mesh);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 2.5 + Math.random() * 5.2;
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 2.5 + Math.random() * 4.5,
+        vz: Math.sin(a) * spd,
+        gravity: 19,
+        life: 0,
+        maxLife: 0.42 + Math.random() * 0.25,
+        startScale: isShard ? 0.8 : 0.95,
+        endScale: 0.1,
+        spin: 12,
+        leaveSplatter: !isShard && i % 4 === 0,
+      });
+    }
+  }
+
+  /**
+   * Dramatic feather explosion when a predator seagull swoop-strikes the beach!
+   */
+  public spawnFeatherBurst(x: number, y: number, z: number): void {
+    this.spawnSandPuff(x, y, z, 7, 1.25);
+    for (let i = 0; i < 16; i++) {
+      const mesh = new THREE.Mesh(featherGeo, i % 3 === 0 ? featherGrayMat : featherWhiteMat);
+      mesh.position.set(x + (Math.random() - 0.5) * 0.6, y + 0.8, z + (Math.random() - 0.5) * 0.6);
+      this.group.add(mesh);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 1.6 + Math.random() * 4.2;
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 2.6 + Math.random() * 3.8,
+        vz: Math.sin(a) * spd,
+        gravity: 2.8, // feathers flutter gently downward!
+        life: 0,
+        maxLife: 1.5 + Math.random() * 0.8,
+        startScale: 1.0,
+        endScale: 0.4,
+        spin: 7,
+      });
+    }
+  }
+
+  public spawnCrabRagdoll(
+    x: number,
+    y: number,
+    z: number,
+    scale: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull',
+    isPlayer: boolean
+  ): void {
+    // Cap active corpses so frame rate never dips
+    while (this.ragdolls.length > 42) {
+      const old = this.ragdolls.shift();
+      if (old) this.group.remove(old.mesh);
+    }
+
+    const len = Math.hypot(dirX, dirY, dirZ) || 1;
+    const nx = dirX / len;
+    const ny = dirY / len;
+    const nz = dirZ / len;
+    const blastPower =
+      weapon === 'shotgun'
+        ? 21.0
+        : weapon === 'pistol'
+        ? isPlayer
+          ? 15.5
+          : 13.0
+        : 10.5;
+
+    // 1. Main Tumbling Ragdoll Crab Corpse (with floppy dangling limbs & dead X-eyes!)
+    const corpse = new THREE.Group();
+    corpse.position.set(x, y + 0.55 * scale, z);
+    corpse.scale.setScalar(scale);
+
+    const shell = new THREE.Mesh(ragBodyGeo, shellShardMat);
+    shell.castShadow = true;
+    addToonOutline(shell, 1.07);
+    corpse.add(shell);
+
+    // Dead crossed eyes popping out
+    for (const side of [-1, 1]) {
+      const eye = new THREE.Mesh(ragEyeGeo, ragEyeMat);
+      eye.position.set(side * 0.32, 0.48, 0.42);
+      const x1 = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.03, 0.03), ragPupilMat);
+      x1.position.set(0, 0, 0.13);
+      x1.rotation.z = Math.PI / 4;
+      const x2 = x1.clone();
+      x2.rotation.z = -Math.PI / 4;
+      eye.add(x1, x2);
+      corpse.add(eye);
+    }
+
+    // Floppy remaining legs attached to ragdoll (flail wildly during flight!)
+    const floppyLimbs: THREE.Object3D[] = [];
+    for (const side of [-1, 1]) {
+      for (const lz of [0.18, -0.2]) {
+        const leg = new THREE.Mesh(ragLegGeo, ragLegMat);
+        leg.position.set(side * 0.65, -0.04, lz);
+        leg.rotation.z = side * 0.65;
+        corpse.add(leg);
+        floppyLimbs.push(leg);
+      }
+    }
+    // One remaining dangling claw
+    const leftClaw = new THREE.Mesh(ragClawGeo, shellShardMat);
+    leftClaw.position.set(-0.68, 0.08, 0.55);
+    corpse.add(leftClaw);
+    floppyLimbs.push(leftClaw);
+
+    this.group.add(corpse);
+    this.ragdolls.push({
+      mesh: corpse,
+      limbs: floppyLimbs,
+      vx: nx * blastPower + (Math.random() - 0.5) * 3.5,
+      vy: Math.max(6.2, ny * blastPower + 6.8 + Math.random() * 2.5),
+      vz: nz * blastPower + (Math.random() - 0.5) * 3.5,
+      angX: (Math.random() > 0.5 ? 1 : -1) * (9 + Math.random() * 8),
+      angY: (Math.random() - 0.5) * 14,
+      angZ: (Math.random() > 0.5 ? 1 : -1) * (8 + Math.random() * 7),
+      radius: 0.45 * scale,
+      bounces: 0,
+      life: 0,
+      maxLife: 6.5,
+      isMainCorpse: true,
+    });
+
+    // 2. Severed Flying Crab Parts (claw, 2 legs, shell chunk) tumbling independently!
+    const partSpecs: Array<{ geo: THREE.BufferGeometry; mat: THREE.Material; sc: number }> = [
+      { geo: ragClawGeo, mat: shellShardMat, sc: 1.05 * scale },
+      { geo: ragLegGeo, mat: ragLegMat, sc: 1.15 * scale },
+      { geo: ragLegGeo, mat: ragLegMat, sc: 1.05 * scale },
+      { geo: shardGeo, mat: shellShardMat, sc: 1.3 * scale },
+    ];
+    for (const part of partSpecs) {
+      const m = new THREE.Mesh(part.geo, part.mat);
+      m.position.set(
+        x + (Math.random() - 0.5) * 0.5,
+        y + 0.55 * scale,
+        z + (Math.random() - 0.5) * 0.5
+      );
+      m.scale.setScalar(part.sc);
+      m.castShadow = true;
+      this.group.add(m);
+
+      const spreadA = Math.random() * Math.PI * 2;
+      const spreadSpd = 3.5 + Math.random() * 6.5;
+      this.ragdolls.push({
+        mesh: m,
+        limbs: [],
+        vx: nx * (blastPower * 0.72) + Math.cos(spreadA) * spreadSpd,
+        vy: 5.5 + Math.random() * 6.2,
+        vz: nz * (blastPower * 0.72) + Math.sin(spreadA) * spreadSpd,
+        angX: (Math.random() - 0.5) * 22,
+        angY: (Math.random() - 0.5) * 22,
+        angZ: (Math.random() - 0.5) * 22,
+        radius: 0.18 * scale,
+        bounces: 0,
+        life: 0,
+        maxLife: 5.5,
+        isMainCorpse: false,
+      });
+    }
+
+    // 3. Violent Crimson Splatter & Cracked Shell Shard Spray!
+    const sprayCount = isPlayer ? 32 : 22;
+    for (let i = 0; i < sprayCount; i++) {
+      const isShard = i % 4 === 0;
+      const mat = isShard ? shellShardMat : i % 2 === 0 ? goreBrightMat : goreDarkMat;
+      const mesh = new THREE.Mesh(isShard ? shardGeo : dropGeo, mat);
+      mesh.position.set(x, y + 0.55 * scale, z);
+      this.group.add(mesh);
+
+      const cone = (Math.random() - 0.5) * 1.6;
+      const speed = 4.0 + Math.random() * (isPlayer ? 11.5 : 8.5);
+      const a = Math.atan2(nz, nx) + cone;
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * speed,
+        vy: 3.0 + Math.random() * 7.2,
+        vz: Math.sin(a) * speed,
+        gravity: 21,
+        life: 0,
+        maxLife: 0.65 + Math.random() * 0.45,
+        startScale: (isShard ? 1.15 : 1.35) * scale,
+        endScale: 0.15,
+        spin: 14,
+        leaveSplatter: !isShard && i % 3 === 0,
+      });
+    }
+
+    // Immediate splatter pool beneath impact point
+    this.spawnSplatterDecal(x, z, (0.95 + Math.random() * 0.55) * scale);
+  }
+
+  private spawnSplatterDecal(x: number, z: number, scale: number): void {
+    if (this.decals.length > 40) {
+      const old = this.decals.shift();
+      if (old) this.group.remove(old.mesh);
+    }
+    const mesh = new THREE.Mesh(splatterGeo, splatterMat.clone());
+    mesh.position.set(x, getTerrainHeight(x, z) + 0.045, z);
+    mesh.rotation.y = Math.random() * Math.PI * 2;
+    mesh.scale.set(scale * (0.8 + Math.random() * 0.5), 1, scale * (0.8 + Math.random() * 0.5));
+    this.group.add(mesh);
+    this.decals.push({ mesh, life: 0, maxLife: 9.0 });
+  }
+
+  public spawnBuriedGunMound(x: number, y: number, z: number): void {
+    const mound = new THREE.Mesh(moundGeo, sandMat);
+    mound.position.set(x, y - 0.02, z);
+    mound.receiveShadow = true;
+    this.group.add(mound);
+    this.decals.push({ mesh: mound, life: 0, maxLife: 12.0 });
+    this.spawnSandPuff(x, y, z, 7, 1.15);
+  }
+
+  public update(dt: number): void {
+    // 1. Update muzzle flash lights
+    for (let i = this.flashes.length - 1; i >= 0; i--) {
+      const f = this.flashes[i];
+      f.life += dt;
+      if (f.life >= f.maxLife) {
+        this.group.remove(f.light);
+        this.flashes.splice(i, 1);
+      } else {
+        f.light.intensity = 7.5 * (1 - f.life / f.maxLife);
+      }
+    }
+
+    // 2. Update physics ragdoll corpses & severed crab limbs!
+    for (let i = this.ragdolls.length - 1; i >= 0; i--) {
+      const r = this.ragdolls[i];
+      r.life += dt;
+      if (r.life >= r.maxLife) {
+        this.group.remove(r.mesh);
+        this.ragdolls.splice(i, 1);
+        continue;
+      }
+
+      // Sink gently into sand during last 1.2s
+      if (r.life > r.maxLife - 1.2) {
+        r.mesh.position.y -= dt * 0.7;
+        continue;
+      }
+
+      r.vy -= 26.0 * dt;
+      r.mesh.position.x += r.vx * dt;
+      r.mesh.position.y += r.vy * dt;
+      r.mesh.position.z += r.vz * dt;
+
+      r.mesh.rotation.x += r.angX * dt;
+      r.mesh.rotation.y += r.angY * dt;
+      r.mesh.rotation.z += r.angZ * dt;
+
+      // Flail floppy legs dynamically based on speed
+      const speed = Math.hypot(r.vx, r.vy, r.vz);
+      if (r.limbs.length > 0 && speed > 0.4) {
+        for (let l = 0; l < r.limbs.length; l++) {
+          r.limbs[l].rotation.x = Math.sin(r.life * 24 + l * 1.9) * Math.min(1.1, speed * 0.14);
+        }
+      }
+
+      const groundY = getTerrainHeight(r.mesh.position.x, r.mesh.position.z) + r.radius;
+      if (r.mesh.position.y <= groundY) {
+        r.mesh.position.y = groundY;
+        if (Math.abs(r.vy) > 2.2) {
+          // Bounce & skid violently across sand!
+          r.vy = -r.vy * 0.42;
+          r.vx *= 0.66;
+          r.vz *= 0.66;
+          r.angX *= 0.68;
+          r.angY *= 0.68;
+          r.angZ *= 0.68;
+          r.bounces += 1;
+
+          if (r.isMainCorpse && r.bounces <= 3) {
+            this.spawnSandPuff(r.mesh.position.x, groundY - r.radius, r.mesh.position.z, 3, 0.8);
+            this.spawnSplatterDecal(r.mesh.position.x, r.mesh.position.z, 0.7);
+          }
+        } else {
+          // Settle & skid to a stop
+          r.vy = 0;
+          r.vx *= Math.max(0, 1 - dt * 6.5);
+          r.vz *= Math.max(0, 1 - dt * 6.5);
+          r.angX *= Math.max(0, 1 - dt * 7.5);
+          r.angY *= Math.max(0, 1 - dt * 7.5);
+          r.angZ *= Math.max(0, 1 - dt * 7.5);
+        }
+      }
+    }
+
+    // 3. Update particles (sand, smoke, sparks, gore spray)
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        this.group.remove(p.mesh);
+        this.particles.splice(i, 1);
+        continue;
+      }
+      const t = p.life / p.maxLife;
+      p.vy -= p.gravity * dt;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.rotation.x += p.spin * dt;
+      p.mesh.rotation.y += p.spin * dt;
+
+      if (p.leaveSplatter) {
+        const gY = getTerrainHeight(p.mesh.position.x, p.mesh.position.z);
+        if (p.mesh.position.y <= gY + 0.06) {
+          this.spawnSplatterDecal(p.mesh.position.x, p.mesh.position.z, 0.45 + Math.random() * 0.4);
+          this.group.remove(p.mesh);
+          this.particles.splice(i, 1);
+          continue;
+        }
+      }
+
+      const sc = p.startScale + (p.endScale - p.startScale) * t;
+      p.mesh.scale.setScalar(Math.max(0.01, sc));
+    }
+
+    // 4. Update bullet tracers & slash arcs
+    for (let i = this.tracers.length - 1; i >= 0; i--) {
+      const tr = this.tracers[i];
+      tr.life += dt;
+      if (tr.life >= tr.maxLife) {
+        this.group.remove(tr.line);
+        tr.line.geometry.dispose();
+        (tr.line.material as THREE.Material).dispose();
+        this.tracers.splice(i, 1);
+        continue;
+      }
+      const mat = tr.line.material as THREE.MeshBasicMaterial;
+      mat.opacity = 1 - tr.life / tr.maxLife;
+    }
+
+    // 5. Update decals (splatter pools & buried gun mounds)
+    for (let i = this.decals.length - 1; i >= 0; i--) {
+      const d = this.decals[i];
+      d.life += dt;
+      if (d.life >= d.maxLife) {
+        this.group.remove(d.mesh);
+        if (Array.isArray(d.mesh.material)) {
+          d.mesh.material.forEach((m) => m.dispose());
+        } else if (d.mesh.material !== sandMat) {
+          d.mesh.material.dispose();
+        }
+        this.decals.splice(i, 1);
+      } else if (d.life > d.maxLife - 2.0) {
+        const fade = (d.maxLife - d.life) / 2.0;
+        if (d.mesh.material === sandMat) {
+          d.mesh.scale.setScalar(fade);
+        } else {
+          (d.mesh.material as THREE.MeshBasicMaterial).opacity = 0.78 * fade;
+        }
+      }
+    }
+  }
+}

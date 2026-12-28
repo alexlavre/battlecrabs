@@ -1,0 +1,1458 @@
+import * as THREE from 'three';
+import { GAME_CONSTANTS } from '../../shared/constants';
+import type {
+  AmmoBoxSnapshot,
+  CrabSnapshot,
+  GameEffectEvent,
+  LeaderboardEntry,
+  PredatorSeagullSnapshot,
+  SelfPlayerState,
+  ServerMessage,
+  ShotgunPickupSnapshot,
+} from '../../shared/protocol';
+import { getNearbyFoodAt, getTerrainHeight, resolveWorldBoundsAndCollisions } from '../../shared/worldData';
+import { SoundManager } from '../audio';
+import { NetworkClient } from '../network';
+import { CrabVisual } from './crabMesh';
+import { createIslandVisuals, type IslandVisuals } from './island';
+import { ParticleSystem } from './particles';
+import { buildAmmoBoxVisual, buildShotgunPickupVisual } from './pickupsMesh';
+import { createWorldEnvironment, type WorldEnvironment } from './scene';
+import { PredatorSeagullVisual } from './seagullMesh';
+
+export interface HudUpdateData {
+  connected: boolean;
+  joined: boolean;
+  pointerLocked: boolean;
+  onlinePlayers: number;
+  npcCount: number;
+  self: SelfPlayerState | null;
+  leaderboard: LeaderboardEntry[];
+  rollReadyRatio: number;
+  killedByBanner: string | null;
+  nearAmmoBox: boolean;
+  nearShotgun: boolean;
+  crouchedInCover: boolean;
+  isAiming: boolean;
+  staminaRatio: number; // 0..1
+  isSprinting: boolean;
+  eatingFood: 'seaweed' | 'starfish' | null;
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (data: HudUpdateData) => void;
+  onFeedEvent: (text: string, highlight: 'player' | 'npc' | 'info') => void;
+  onBigBanner: (title: string, subtitle: string, kind: 'victory' | 'danger' | 'stealth') => void;
+  onRecoilKick: () => void;
+  onHitmarker: (isPlayer: boolean) => void;
+  onDamageFlash: () => void;
+  onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
+  onToggleHelp: () => void;
+}
+
+export class BattleCrabsEngine {
+  private readonly env: WorldEnvironment;
+  private readonly island: IslandVisuals;
+  private readonly particles: ParticleSystem;
+  private readonly network: NetworkClient;
+  public readonly sound: SoundManager;
+  private readonly callbacks: EngineCallbacks;
+
+  private readonly crabs: Map<string, CrabVisual> = new Map();
+  private readonly predatorSeagulls: Map<string, PredatorSeagullVisual> = new Map();
+  private readonly ammoBoxVisuals: Map<
+    string,
+    { group: THREE.Group; ring: THREE.Mesh; data: AmmoBoxSnapshot }
+  > = new Map();
+  private shotgunVisual: {
+    id: string;
+    group: THREE.Group;
+    weaponPivot: THREE.Group;
+    ring: THREE.Mesh;
+    data: ShotgunPickupSnapshot;
+  } | null = null;
+  private readonly keys: Set<string> = new Set();
+
+  private connected = false;
+  private joined = false;
+  private pointerLocked = false;
+  private pointerLockAvailable = true;
+  private pointerLockedAt = 0;
+  private isDraggingCamera = false;
+  private lastDragX = 0;
+  private lastDragY = 0;
+
+  private playerId: string | null = null;
+  private playerScale = 1.0;
+  private selfState: SelfPlayerState | null = null;
+  private leaderboard: LeaderboardEntry[] = [];
+  private onlinePlayers = 0;
+  private npcCount: number = GAME_CONSTANTS.NPC_COUNT;
+  private killedByBanner: string | null = null;
+
+  // Local player physics state (client-predicted for crisp 60fps feel!)
+  private px = 0;
+  private py = 2;
+  private pz = 0;
+  private vy = 0;
+  private pRotY = 0;
+  private grounded = true;
+
+  // Roll, sprint stamina, crouch-cover & hold-to-bury / hold-to-loot state
+  private rollEndTime = 0;
+  private rollCooldownEnd = 0;
+  private rollDirX = 0;
+  private rollDirZ = 1;
+  private crouchCover = false;
+  private isAiming = false;
+  private aimFactor = 0; // smooth 0..1 ADS zoom blend
+  private stamina: number = GAME_CONSTANTS.STAMINA_MAX;
+  private staminaExhausted = false;
+  private isSprinting = false;
+  private shiftDownAt = 0;
+  private nearbyFood: 'seaweed' | 'starfish' | null = null;
+  private holdingBuryKey = false;
+  private holdingLootKey = false;
+
+  // Shooting recoil, knockback, FOV punch, and camera shake
+  private recoilPitch = 0;
+  private recoilYaw = 0;
+  private recoilFov = 0;
+  private camShake = 0;
+  private knockVx = 0;
+  private knockVz = 0;
+  private lastLocalShotSent = 0;
+
+  // Camera orbit angles
+  private camYaw = 0.6;
+  private camPitch = 0.36;
+  private orbitAngle = 0.4;
+
+  // Timers
+  private lastFrameTime = performance.now();
+  private lastNetSend = 0;
+  private lastSandScoopSfx = 0;
+  private lastParticleTick = 0;
+  private lastHeartbeatAt = 0;
+  private prevAlive = false;
+  private prevBurrowed = false;
+  private prevReloading = false;
+  private rafId = 0;
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+    this.callbacks = callbacks;
+    this.sound = new SoundManager();
+    this.env = createWorldEnvironment(container);
+    this.island = createIslandVisuals();
+    this.env.scene.add(this.island.group);
+    this.particles = new ParticleSystem(this.env.scene);
+
+    this.network = new NetworkClient({
+      onStatus: (connected) => {
+        this.connected = connected;
+        this.emitHud();
+      },
+      onMessage: (msg) => this.handleServerMessage(msg),
+    });
+
+    this.bindInputs();
+    this.loop(performance.now());
+  }
+
+  public joinGame(nickname: string): void {
+    this.sound.unlock();
+    this.network.send({ type: 'join', name: nickname });
+  }
+
+  public requestPointerLock(): void {
+    if (!this.joined) return;
+    this.sound.unlock();
+    const el = this.env.renderer.domElement;
+    if (document.pointerLockElement !== el && el.requestPointerLock) {
+      try {
+        const res = el.requestPointerLock() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            this.pointerLockAvailable = false;
+          });
+        }
+      } catch {
+        this.pointerLockAvailable = false;
+      }
+    }
+  }
+
+  private bindInputs(): void {
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+
+    const canvas = this.env.renderer.domElement;
+    canvas.addEventListener('mousedown', this.onMouseDown);
+    window.addEventListener('mouseup', this.onMouseUp);
+    window.addEventListener('mousemove', this.onMouseMove);
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  private onWindowBlur = (): void => {
+    this.keys.clear();
+    this.isAiming = false;
+    this.isDraggingCamera = false;
+    if (this.holdingBuryKey) {
+      this.holdingBuryKey = false;
+      this.network.send({ type: 'bury_cancel' });
+    }
+    if (this.holdingLootKey) {
+      this.holdingLootKey = false;
+      this.network.send({ type: 'loot_cancel' });
+    }
+  };
+
+  private onResize = (): void => {
+    this.env.resize();
+  };
+
+  private onPointerLockChange = (): void => {
+    const wasLocked = this.pointerLocked;
+    this.pointerLocked = document.pointerLockElement === this.env.renderer.domElement;
+    if (this.pointerLocked && !wasLocked) {
+      this.pointerLockedAt = performance.now();
+      this.pointerLockAvailable = true;
+    }
+    this.emitHud();
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (!this.joined) return;
+    if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+
+    this.sound.unlock();
+    this.keys.add(e.code);
+
+    // Shortcut to toggle keybindings overlay (K or ? / Slash)
+    if (!e.repeat && (e.code === 'KeyK' || e.code === 'Slash')) {
+      e.preventDefault();
+      this.callbacks.onToggleHelp();
+      return;
+    }
+
+    if (!this.selfState?.alive) return;
+
+    // [E] Context Action: Grab Shotgun (instant) OR Hold [E] (3s) to Hide Gun OR Hold [E] (3s) to Loot Ammo Box!
+    if (e.code === 'KeyE') {
+      if (!e.repeat) {
+        this.handleInteractPress();
+      }
+      return;
+    }
+
+    // Reload pistol by hitting [R]
+    if (!e.repeat && e.code === 'KeyR') {
+      this.tryReload();
+      return;
+    }
+
+    // Player-only Underground Sand Burrow (Q or B) to hide from diving seagulls!
+    if (!e.repeat && (e.code === 'KeyQ' || e.code === 'KeyB')) {
+      this.tryBurrow();
+      return;
+    }
+
+    // Ignore movement/action shortcuts while actively holding E to bury/loot or burrowed underground
+    if (this.isActionLocked()) return;
+
+    if (e.code === 'Space') {
+      e.preventDefault();
+      this.crouchCover = false;
+      this.tryJump();
+    } else if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+      e.preventDefault();
+      if (!e.repeat) {
+        this.shiftDownAt = performance.now();
+      }
+      this.crouchCover = false;
+    } else if (!e.repeat && e.code === 'KeyV') {
+      e.preventDefault();
+      this.crouchCover = false;
+      this.tryRoll();
+    } else if (!e.repeat && e.code === 'KeyC') {
+      e.preventDefault();
+      this.crouchCover = !this.crouchCover;
+      this.emitHud();
+    } else if (e.code === 'KeyF') {
+      this.performKnifeAttack();
+    } else if (e.code === 'KeyT') {
+      this.network.send({ type: 'emote', emote: 'talk' });
+    } else if (e.code === 'KeyG') {
+      this.network.send({ type: 'emote', emote: 'dig' });
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+    // Quick-tap Shift (<180ms) performs a Dodge-Roll; holding Shift sprints!
+    if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && this.shiftDownAt > 0) {
+      const heldMs = performance.now() - this.shiftDownAt;
+      this.shiftDownAt = 0;
+      if (heldMs < 185 && this.selfState?.alive && !this.isActionLocked()) {
+        this.tryRoll();
+      }
+    }
+    if (e.code === 'KeyE') {
+      if (this.holdingBuryKey) {
+        this.holdingBuryKey = false;
+        if (this.selfState && this.selfState.buryProgress > 0) {
+          this.network.send({ type: 'bury_cancel' });
+        }
+      }
+      if (this.holdingLootKey) {
+        this.holdingLootKey = false;
+        if (this.selfState && this.selfState.lootProgress > 0) {
+          this.network.send({ type: 'loot_cancel' });
+        }
+      }
+    }
+  };
+
+  private isActionLocked(): boolean {
+    return (
+      this.holdingBuryKey ||
+      this.holdingLootKey ||
+      (this.selfState !== null &&
+        (this.selfState.buryProgress > 0 ||
+          this.selfState.lootProgress > 0 ||
+          this.selfState.burrowRemainingMs > 0))
+    );
+  }
+
+  private tryReload(): void {
+    if (!this.selfState || !this.selfState.alive || this.isActionLocked()) return;
+    if (this.selfState.reloadProgress > 0) return;
+    if (this.selfState.ammo >= this.selfState.maxAmmo) return;
+    if (this.selfState.clips <= 0) {
+      this.sound.playDryClick();
+      this.callbacks.onFeedEvent('No clips left! Find a treasure box [Hold E].', 'info');
+      return;
+    }
+    this.sound.playReloadClick(false);
+    this.network.send({ type: 'reload' });
+  }
+
+  private tryBurrow(): void {
+    if (!this.selfState || !this.selfState.alive) return;
+    if (this.isActionLocked()) return;
+    if (this.selfState.burrowCooldownMs > 0) {
+      this.callbacks.onFeedEvent(
+        `Sand burrow recharging (${(this.selfState.burrowCooldownMs / 1000).toFixed(1)}s)`,
+        'info'
+      );
+      return;
+    }
+    if (getTerrainHeight(this.px, this.pz) < -0.15) {
+      this.callbacks.onFeedEvent('Get onto sand to burrow underground!', 'info');
+      return;
+    }
+    this.crouchCover = false;
+    this.network.send({ type: 'burrow' });
+    this.sound.playSandScoop();
+    this.particles.spawnSandPuff(this.px, this.py, this.pz, 9, 1.25);
+  }
+
+  private findNearestAmmoBox(): AmmoBoxSnapshot | null {
+    let best: AmmoBoxSnapshot | null = null;
+    let bestDist: number = GAME_CONSTANTS.AMMO_BOX_INTERACT_RANGE;
+    for (const entry of this.ammoBoxVisuals.values()) {
+      const d = Math.hypot(entry.data.x - this.px, entry.data.z - this.pz);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = entry.data;
+      }
+    }
+    return best;
+  }
+
+  private isNearShotgun(): boolean {
+    if (!this.shotgunVisual) return false;
+    return (
+      Math.hypot(this.shotgunVisual.data.x - this.px, this.shotgunVisual.data.z - this.pz) <=
+      GAME_CONSTANTS.SHOTGUN_PICKUP_RANGE
+    );
+  }
+
+  private handleInteractPress(): void {
+    if (!this.selfState || !this.selfState.alive) return;
+
+    // 1. Grab special island Shotgun if standing right beside it!
+    if (this.isNearShotgun()) {
+      this.network.send({ type: 'pickup_shotgun' });
+      return;
+    }
+
+    // 2. If near a small ammo treasure box, Hold E for 3s to loot (+5 ammo & capacity — stackable!)
+    const nearBox = this.findNearestAmmoBox();
+    if (nearBox) {
+      this.holdingLootKey = true;
+      this.network.send({ type: 'loot_start', boxId: nearBox.id });
+      return;
+    }
+
+    // 3. If carrying an exposed firearm (pistol or shotgun), Hold E for 3s to bury & hide it!
+    if (this.selfState.weapon === 'pistol' || this.selfState.weapon === 'shotgun') {
+      this.holdingBuryKey = true;
+      this.network.send({ type: 'bury_start' });
+      return;
+    }
+
+    this.callbacks.onFeedEvent('Your weapon is already hidden.', 'info');
+  }
+
+  private onMouseDown = (e: MouseEvent): void => {
+    if (!this.joined) return;
+    this.sound.unlock();
+
+    if (e.button === 0) {
+      // First click while unlocked ONLY captures mouse view — never accidentally fires the weapon!
+      if (!this.pointerLocked) {
+        if (this.pointerLockAvailable) {
+          this.requestPointerLock();
+          return;
+        }
+      }
+      // Brief grace window right after locking so the capture click never fires
+      if (performance.now() - this.pointerLockedAt < 120) {
+        return;
+      }
+      if (this.selfState?.alive) {
+        this.performPrimaryAttack();
+      }
+    } else if (e.button === 2) {
+      if (this.pointerLocked) {
+        // Hold Right Mouse to Zoom / Aim Down Sights (ADS) with pistol or shotgun!
+        if (this.selfState?.alive && !this.isActionLocked()) {
+          const hasFirearm =
+            this.selfState.shotgunAmmo > 0 ||
+            this.selfState.ammo > 0 ||
+            this.selfState.clips > 0;
+          if (hasFirearm) {
+            this.isAiming = true;
+            this.emitHud();
+          }
+        }
+      } else {
+        // Right-drag fallback camera orbit when not pointer-locked
+        this.isDraggingCamera = true;
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+      }
+    }
+  };
+
+  private onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 2) {
+      this.isDraggingCamera = false;
+      if (this.isAiming) {
+        this.isAiming = false;
+        this.emitHud();
+      }
+    }
+  };
+
+  private onMouseMove = (e: MouseEvent): void => {
+    if (!this.joined) return;
+    // Fluid 3D look sensitivity (tighter when ADS zoomed with Right Click)
+    const sensitivity = 0.0032 * (1 - this.aimFactor * 0.46);
+
+    if (this.pointerLocked) {
+      this.camYaw -= e.movementX * sensitivity;
+      // Full sky-to-ground vertical look (-1.22 rad = high into the sky, +1.22 rad = down at the sand)
+      this.camPitch = clamp(this.camPitch + e.movementY * sensitivity, -1.22, 1.22);
+    } else if (this.isDraggingCamera) {
+      const dx = e.clientX - this.lastDragX;
+      const dy = e.clientY - this.lastDragY;
+      this.lastDragX = e.clientX;
+      this.lastDragY = e.clientY;
+      this.camYaw -= dx * 0.006;
+      this.camPitch = clamp(this.camPitch + dy * 0.006, -1.22, 1.22);
+    }
+  };
+
+  private tryJump(): void {
+    if (!this.grounded || this.isActionLocked()) return;
+    this.vy = GAME_CONSTANTS.JUMP_VELOCITY;
+    this.grounded = false;
+    this.sound.playJump();
+    this.particles.spawnSandPuff(this.px, this.py, this.pz, 4, 0.8);
+  }
+
+  private tryRoll(): void {
+    const now = performance.now();
+    if (now < this.rollCooldownEnd || this.isActionLocked()) return;
+    if (this.stamina < GAME_CONSTANTS.STAMINA_ROLL_COST) return;
+
+    this.stamina = Math.max(0, this.stamina - GAME_CONSTANTS.STAMINA_ROLL_COST);
+    if (this.stamina <= 0) this.staminaExhausted = true;
+
+    const move = this.getInputMoveDirection();
+    if (move.len > 0.01) {
+      this.rollDirX = move.x;
+      this.rollDirZ = move.z;
+    } else {
+      this.rollDirX = -Math.sin(this.camYaw);
+      this.rollDirZ = -Math.cos(this.camYaw);
+    }
+
+    this.pRotY = Math.atan2(this.rollDirX, this.rollDirZ);
+    this.rollEndTime = now + GAME_CONSTANTS.ROLL_DURATION_MS;
+    this.rollCooldownEnd = now + GAME_CONSTANTS.ROLL_COOLDOWN_MS;
+    this.sound.playRoll();
+    this.particles.spawnSandPuff(this.px, this.py, this.pz, 6, 1.0);
+  }
+
+  private performPrimaryAttack(): void {
+    if (!this.selfState || !this.selfState.alive || this.isActionLocked()) return;
+
+    const usingShotgun = this.selfState.shotgunAmmo > 0;
+
+    if (!usingShotgun) {
+      // Wait for reload to finish before shooting
+      if (this.selfState.reloadProgress > 0) return;
+
+      // If chamber is empty (0/2) but player still has spare clips: click empty & remind to hit [R]!
+      if (this.selfState.ammo <= 0) {
+        if (this.selfState.clips > 0) {
+          this.sound.playDryClick();
+          this.callbacks.onFeedEvent(`Empty! Press [R] to reload (${this.selfState.clips} clips left).`, 'info');
+        } else {
+          // Completely out of bullets AND clips -> slash with small close-range knife!
+          this.performKnifeAttack();
+        }
+        return;
+      }
+    }
+
+    const now = performance.now();
+    const cooldown = usingShotgun
+      ? GAME_CONSTANTS.SHOTGUN_COOLDOWN_MS
+      : GAME_CONSTANTS.PISTOL_COOLDOWN_MS;
+    if (now - this.lastLocalShotSent < cooldown - 30) return;
+    this.lastLocalShotSent = now;
+
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), this.env.camera);
+
+    const camOrigin = raycaster.ray.origin;
+    const camDir = raycaster.ray.direction;
+
+    let aimDist = 48;
+    for (let t = 4; t < 48; t += 0.8) {
+      const rx = camOrigin.x + camDir.x * t;
+      const ry = camOrigin.y + camDir.y * t;
+      const rz = camOrigin.z + camDir.z * t;
+      if (ry <= getTerrainHeight(rx, rz) + 0.35) {
+        aimDist = t;
+        break;
+      }
+    }
+
+    let bestCrabDist = aimDist;
+    for (const [id, crab] of this.crabs) {
+      if (id === this.playerId) continue;
+      const center = new THREE.Vector3(
+        crab.root.position.x,
+        crab.root.position.y + 0.55 * crab.scale,
+        crab.root.position.z
+      );
+      const toCenter = center.clone().sub(camOrigin);
+      const proj = toCenter.dot(camDir);
+      if (proj > 2 && proj < bestCrabDist) {
+        const perpSq = toCenter.lengthSq() - proj * proj;
+        const rad = 1.15 * crab.scale;
+        if (perpSq < rad * rad) {
+          bestCrabDist = proj;
+        }
+      }
+    }
+
+    const aimPoint = camOrigin.clone().addScaledVector(camDir, bestCrabDist);
+    const muzzle = new THREE.Vector3(this.px, this.py + 0.65 * this.playerScale, this.pz);
+    const dir = aimPoint.sub(muzzle).normalize();
+
+    this.pRotY = Math.atan2(dir.x, dir.z);
+
+    // Extra-massive kick when blasting the close-range blunderbuss Shotgun!
+    const mult = usingShotgun ? 1.65 : 1.0;
+    this.recoilPitch += 0.092 * mult;
+    this.recoilYaw += (Math.random() - 0.5) * 0.065 * mult;
+    this.recoilFov = 5.2 * mult;
+    this.camShake = Math.min(0.6, this.camShake + 0.28 * mult);
+    this.knockVx -= dir.x * 4.4 * mult;
+    this.knockVz -= dir.z * 4.4 * mult;
+    this.callbacks.onRecoilKick();
+
+    const localCrab = this.playerId ? this.crabs.get(this.playerId) : null;
+    localCrab?.triggerRecoil();
+
+    this.network.send({
+      type: 'shoot',
+      originX: muzzle.x,
+      originY: muzzle.y,
+      originZ: muzzle.z,
+      dirX: dir.x,
+      dirY: dir.y,
+      dirZ: dir.z,
+    });
+  }
+
+  private performKnifeAttack(): void {
+    if (!this.selfState || !this.selfState.alive || this.isActionLocked()) return;
+    const forwardX = -Math.sin(this.camYaw);
+    const forwardZ = -Math.cos(this.camYaw);
+    this.pRotY = Math.atan2(forwardX, forwardZ);
+
+    const localCrab = this.playerId ? this.crabs.get(this.playerId) : null;
+    localCrab?.triggerSlash();
+
+    this.network.send({
+      type: 'knife',
+      dirX: forwardX,
+      dirZ: forwardZ,
+    });
+  }
+
+  private handleServerMessage(msg: ServerMessage): void {
+    switch (msg.type) {
+      case 'lobby_info': {
+        this.onlinePlayers = msg.onlinePlayers;
+        this.npcCount = msg.npcCount;
+        this.leaderboard = msg.leaderboard;
+        this.emitHud();
+        break;
+      }
+
+      case 'welcome': {
+        this.playerId = msg.playerId;
+        this.playerScale = msg.scale;
+        this.joined = true;
+        this.px = msg.spawn.x;
+        this.py = msg.spawn.y;
+        this.pz = msg.spawn.z;
+        this.vy = 0;
+        this.grounded = true;
+        this.stamina = GAME_CONSTANTS.STAMINA_MAX;
+        this.staminaExhausted = false;
+        this.onlinePlayers = msg.onlinePlayers;
+        this.npcCount = msg.npcCount;
+        this.prevAlive = true;
+        this.killedByBanner = null;
+        this.callbacks.onFeedEvent(
+          'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
+          'info'
+        );
+        this.emitHud();
+        break;
+      }
+
+      case 'snapshot': {
+        this.leaderboard = msg.leaderboard;
+        this.onlinePlayers = msg.onlinePlayers;
+
+        // Detect respawn so local position teleports to new server spawn cleanly
+        if (msg.self) {
+          const justRespawned = !this.prevAlive && msg.self.alive;
+          const isReloadingNow = msg.self.reloadProgress > 0;
+          if (this.prevReloading && !isReloadingNow && msg.self.ammo > 0) {
+            this.sound.playReloadClick(true);
+          }
+          this.prevReloading = isReloadingNow;
+          this.prevAlive = msg.self.alive;
+          this.selfState = msg.self;
+          if (msg.self.alive) {
+            this.killedByBanner = null;
+          }
+          if (justRespawned) {
+            const mySnap = msg.crabs.find((c) => c.id === this.playerId);
+            if (mySnap) {
+              this.px = mySnap.x;
+              this.py = mySnap.y;
+              this.pz = mySnap.z;
+              this.vy = 0;
+              this.grounded = true;
+              this.playerScale = mySnap.scale;
+              this.stamina = GAME_CONSTANTS.STAMINA_MAX;
+              this.staminaExhausted = false;
+            }
+          }
+        }
+
+        this.syncCrabsFromSnapshot(msg.crabs);
+        this.syncSeagullsFromSnapshot(msg.seagulls ?? []);
+        this.syncPickupsFromSnapshot(msg.ammoBoxes ?? [], msg.shotgunPickup ?? null);
+        this.emitHud();
+        break;
+      }
+
+      case 'events': {
+        for (const ev of msg.events) {
+          this.handleEffectEvent(ev);
+        }
+        break;
+      }
+    }
+  }
+
+  private syncCrabsFromSnapshot(snaps: CrabSnapshot[]): void {
+    const activeIds = new Set<string>();
+
+    for (const snap of snaps) {
+      activeIds.add(snap.id);
+      let crab = this.crabs.get(snap.id);
+      if (!crab) {
+        crab = new CrabVisual(snap.scale);
+        crab.root.position.set(snap.x, snap.y, snap.z);
+        crab.root.rotation.y = snap.rotY;
+        this.env.scene.add(crab.root);
+        this.crabs.set(snap.id, crab);
+      }
+
+      crab.setScale(snap.scale);
+      crab.setHealth(snap.hp, snap.maxHp);
+      crab.targetX = snap.x;
+      crab.targetY = snap.y;
+      crab.targetZ = snap.z;
+      crab.targetRotY = snap.rotY;
+      crab.weapon = snap.weapon;
+      crab.buryProgress = snap.buryProgress;
+      crab.setChatText(snap.chatText);
+
+      // For local player, keep local movement states responsive while trusting server bury/slash/dig!
+      if (snap.id !== this.playerId) {
+        crab.state = snap.state;
+      } else if (
+        snap.state === 'bury_gun' ||
+        snap.state === 'loot_box' ||
+        snap.state === 'burrowed' ||
+        snap.state === 'knife_slash' ||
+        snap.state === 'dig' ||
+        snap.state === 'talk'
+      ) {
+        crab.state = snap.state;
+      }
+    }
+
+    // Remove despawned / dead crabs
+    for (const [id, crab] of this.crabs) {
+      if (!activeIds.has(id)) {
+        this.env.scene.remove(crab.root);
+        crab.dispose();
+        this.crabs.delete(id);
+      }
+    }
+  }
+
+  private syncSeagullsFromSnapshot(snaps: PredatorSeagullSnapshot[]): void {
+    const activeIds = new Set<string>();
+    for (const s of snaps) {
+      activeIds.add(s.id);
+      let gull = this.predatorSeagulls.get(s.id);
+      if (!gull) {
+        gull = new PredatorSeagullVisual();
+        gull.root.position.set(s.x, s.y, s.z);
+        this.env.scene.add(gull.root);
+        this.env.scene.add(gull.shadowMesh);
+        this.predatorSeagulls.set(s.id, gull);
+      }
+      gull.targetX = s.x;
+      gull.targetY = s.y;
+      gull.targetZ = s.z;
+      gull.targetRotY = s.rotY;
+      gull.targetPitch = s.pitch;
+      gull.targetId = s.targetId;
+      gull.strikeTargetX = s.targetX;
+      gull.strikeTargetZ = s.targetZ;
+      gull.phase = s.phase;
+    }
+
+    for (const [id, gull] of this.predatorSeagulls) {
+      if (!activeIds.has(id)) {
+        this.env.scene.remove(gull.root);
+        this.env.scene.remove(gull.shadowMesh);
+        gull.dispose();
+        this.predatorSeagulls.delete(id);
+      }
+    }
+  }
+
+  private syncPickupsFromSnapshot(
+    boxes: AmmoBoxSnapshot[],
+    shotgun: ShotgunPickupSnapshot | null
+  ): void {
+    const activeBoxIds = new Set<string>();
+    for (const b of boxes) {
+      activeBoxIds.add(b.id);
+      const existing = this.ammoBoxVisuals.get(b.id);
+      if (!existing) {
+        const vis = buildAmmoBoxVisual();
+        vis.group.position.set(b.x, b.y, b.z);
+        vis.group.rotation.y = b.rotY;
+        this.env.scene.add(vis.group);
+        this.ammoBoxVisuals.set(b.id, { ...vis, data: b });
+      } else {
+        existing.data = b;
+        existing.group.position.set(b.x, b.y, b.z);
+      }
+    }
+    for (const [id, entry] of this.ammoBoxVisuals) {
+      if (!activeBoxIds.has(id)) {
+        this.env.scene.remove(entry.group);
+        (entry.ring.material as THREE.Material).dispose();
+        this.ammoBoxVisuals.delete(id);
+      }
+    }
+
+    if (shotgun) {
+      if (!this.shotgunVisual || this.shotgunVisual.id !== shotgun.id) {
+        if (this.shotgunVisual) {
+          this.env.scene.remove(this.shotgunVisual.group);
+          (this.shotgunVisual.ring.material as THREE.Material).dispose();
+        }
+        const vis = buildShotgunPickupVisual();
+        vis.group.position.set(shotgun.x, shotgun.y, shotgun.z);
+        this.env.scene.add(vis.group);
+        this.shotgunVisual = { id: shotgun.id, ...vis, data: shotgun };
+      }
+    } else if (this.shotgunVisual) {
+      this.env.scene.remove(this.shotgunVisual.group);
+      (this.shotgunVisual.ring.material as THREE.Material).dispose();
+      this.shotgunVisual = null;
+    }
+  }
+
+  private handleEffectEvent(ev: GameEffectEvent): void {
+    const distToPlayer = (x: number, z: number) =>
+      this.joined ? Math.hypot(x - this.px, z - this.pz) : 20;
+
+    switch (ev.type) {
+      case 'shot': {
+        if (ev.weapon === 'shotgun' && ev.pellets && ev.pellets.length > 0) {
+          this.particles.spawnShotgunBlast(ev.fromX, ev.fromY, ev.fromZ, ev.pellets);
+        } else {
+          this.particles.spawnPistolShot(
+            ev.fromX,
+            ev.fromY,
+            ev.fromZ,
+            ev.toX,
+            ev.toY,
+            ev.toZ
+          );
+        }
+        if (ev.shooterId !== this.playerId) {
+          this.crabs.get(ev.shooterId)?.triggerRecoil();
+        }
+        const d = distToPlayer(ev.fromX, ev.fromZ);
+        const vol = Math.max(0.08, 1 - d / 65);
+        if (ev.weapon === 'shotgun') {
+          this.sound.playShotgunBlast(vol);
+        } else {
+          this.sound.playPistolShot(vol);
+        }
+        if (d < 16 && ev.shooterId !== this.playerId) {
+          this.camShake = Math.min(0.45, this.camShake + (ev.weapon === 'shotgun' ? 0.25 : 0.14) * (1 - d / 16));
+        }
+        break;
+      }
+
+      case 'slash': {
+        this.particles.spawnKnifeSlash(ev.x, ev.y, ev.z, ev.rotY);
+        const crab = this.crabs.get(ev.attackerId);
+        crab?.triggerSlash();
+        const d = distToPlayer(ev.x, ev.z);
+        if (d < 28) {
+          this.sound.playKnifeSlash(Math.max(0.15, 1 - d / 28));
+        }
+        break;
+      }
+
+      case 'hit': {
+        this.particles.spawnHitSparks(ev.x, ev.y, ev.z, ev.weapon);
+        const victimCrab = this.crabs.get(ev.victimId);
+        victimCrab?.triggerHitFlinch();
+
+        if (ev.attackerId === this.playerId) {
+          this.sound.playHitmarker();
+          this.callbacks.onHitmarker(ev.victimIsPlayer);
+        }
+        if (ev.victimId === this.playerId) {
+          this.sound.playDamageTaken();
+          this.callbacks.onDamageFlash();
+          this.camShake = Math.min(0.6, this.camShake + 0.36);
+        }
+        break;
+      }
+
+      case 'seagull_swoop': {
+        const d = distToPlayer(ev.x, ev.z);
+        if (d < 75) {
+          this.sound.playSeagullScreech(Math.max(0.22, 1 - d / 75));
+        }
+        if (ev.isStrike) {
+          this.particles.spawnFeatherBurst(ev.x, ev.y, ev.z);
+          if (ev.dodged && ev.targetId === this.playerId) {
+            this.sound.playBuryDone();
+            this.callbacks.onBigBanner(
+              'SEAGULL DODGED!',
+              'Hidden safely under the sand — surfacing now!',
+              'stealth'
+            );
+          } else if (d < 14) {
+            this.camShake = Math.min(0.4, this.camShake + 0.16 * (1 - d / 14));
+          }
+        } else if (ev.targetId === this.playerId) {
+          this.callbacks.onBigBanner(
+            'SEAGULL LOCKED ON!',
+            'Press [Q] within 3s to burrow under the sand!',
+            'danger'
+          );
+        }
+        break;
+      }
+
+      case 'kill': {
+        this.particles.spawnCrabRagdoll(
+          ev.x,
+          ev.y,
+          ev.z,
+          ev.victimScale ?? 1.0,
+          ev.dirX ?? 0,
+          ev.dirY ?? 0.4,
+          ev.dirZ ?? 1,
+          ev.weapon,
+          ev.victimIsPlayer
+        );
+        const isSelfKiller = ev.killerId === this.playerId;
+        const isSelfVictim = ev.victimId === this.playerId;
+        this.sound.playKill(ev.victimIsPlayer, isSelfKiller);
+        if (isSelfKiller) {
+          this.sound.playHitmarker();
+          this.callbacks.onHitmarker(ev.victimIsPlayer);
+          this.camShake = Math.min(0.5, this.camShake + (ev.victimIsPlayer ? 0.25 : 0.12));
+        }
+
+        const weaponWord =
+          ev.weapon === 'shotgun'
+            ? 'blunderbuss shotgun'
+            : ev.weapon === 'pistol'
+            ? 'pirate pistol'
+            : ev.weapon === 'knife'
+            ? 'small knife'
+            : 'diving seagull';
+        if (ev.victimIsPlayer) {
+          this.callbacks.onFeedEvent(
+            `${ev.killerName} wasted ${ev.victimName ?? 'a player'} (${weaponWord})${
+              ev.weapon === 'seagull' ? '' : ' +5'
+            }`,
+            'player'
+          );
+          if (isSelfKiller) {
+            this.callbacks.onBigBanner(
+              'REAL PLAYER ELIMINATED!',
+              `${ev.victimName ?? 'Rival Crab'} down! Hold [E] to hide your pistol!`,
+              'victory'
+            );
+          }
+          if (isSelfVictim) {
+            this.holdingBuryKey = false;
+            this.killedByBanner = `Eliminated by ${ev.killerName} (${weaponWord})`;
+            this.callbacks.onBigBanner(
+              'SHELL SHATTERED!',
+              `Taken out by ${ev.killerName}`,
+              'danger'
+            );
+          }
+        } else if (isSelfKiller) {
+          this.callbacks.onFeedEvent(`Destroyed an innocent beach crab (+1)`, 'npc');
+        }
+        break;
+      }
+
+      case 'bury_complete': {
+        this.particles.spawnBuriedGunMound(ev.x, ev.y, ev.z);
+        if (ev.crabId === this.playerId) {
+          this.holdingBuryKey = false;
+          this.sound.playBuryDone();
+          this.callbacks.onBigBanner(
+            'WEAPON HIDDEN',
+            'You blend right back into the beach.',
+            'stealth'
+          );
+        }
+        break;
+      }
+
+      case 'box_looted': {
+        this.particles.spawnGoldenBurst(ev.x, ev.y, ev.z);
+        if (ev.crabId === this.playerId) {
+          this.holdingLootKey = false;
+          this.sound.playTreasureChime();
+          this.callbacks.onBigBanner(
+            '+2 PISTOL CLIPS!',
+            'Treasure box looted — hit [R] anytime to reload.',
+            'victory'
+          );
+        }
+        break;
+      }
+
+      case 'shotgun_picked': {
+        this.particles.spawnGoldenBurst(ev.x, ev.y, ev.z);
+        if (ev.crabId === this.playerId) {
+          this.sound.playTreasureChime();
+          this.callbacks.onBigBanner(
+            'SHOTGUN FOUND!',
+            '3 shells · Devastating close-range 1-hit KO!',
+            'victory'
+          );
+        }
+        break;
+      }
+
+      case 'dodge': {
+        this.particles.spawnSandPuff(ev.x, ev.y, ev.z, 6, 1.1);
+        if (ev.crabId === this.playerId) {
+          this.sound.playRoll();
+          this.callbacks.onBigBanner('DODGED!', 'Evaded attack with a clutch roll!', 'stealth');
+        }
+        break;
+      }
+    }
+  }
+
+  private getInputMoveDirection(): { x: number; z: number; len: number } {
+    let f = 0;
+    let r = 0;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) f += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) f -= 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) r += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) r -= 1;
+
+    const fwdX = -Math.sin(this.camYaw);
+    const fwdZ = -Math.cos(this.camYaw);
+    const rightX = Math.cos(this.camYaw);
+    const rightZ = -Math.sin(this.camYaw);
+
+    const mx = fwdX * f + rightX * r;
+    const mz = fwdZ * f + rightZ * r;
+    const len = Math.hypot(mx, mz);
+    if (len < 0.001) return { x: 0, z: 0, len: 0 };
+    return { x: mx / len, z: mz / len, len: 1 };
+  }
+
+  private updateLocalPlayer(dt: number, now: number): void {
+    if (!this.joined || !this.selfState?.alive || !this.playerId) return;
+
+    const isLocked = this.isActionLocked();
+    const isRolling = !isLocked && now < this.rollEndTime;
+    const move = this.getInputMoveDirection();
+    const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+
+    // Detect nearby edible beach food (seaweed or starfish) for faster stamina recovery!
+    this.nearbyFood = getNearbyFoodAt(this.px, this.pz);
+
+    // Disable ADS zoom while locked in place, dead, or out of firearm ammo
+    const canAim =
+      this.isAiming &&
+      !isLocked &&
+      !isRolling &&
+      (this.selfState.shotgunAmmo > 0 || this.selfState.ammo > 0 || this.selfState.clips > 0);
+    if (!canAim && this.isAiming && (isLocked || isRolling)) {
+      this.isAiming = false;
+    }
+
+    // Hold Shift while moving to Sprint (exact 3 seconds full stamina; pauses while aiming!)
+    const wantsSprint =
+      !isLocked && !isRolling && !this.crouchCover && !canAim && shiftHeld && move.len > 0.01;
+    if (wantsSprint && !this.staminaExhausted && this.stamina > 0) {
+      this.isSprinting = true;
+      this.stamina = Math.max(0, this.stamina - GAME_CONSTANTS.STAMINA_SPRINT_DRAIN_PER_SEC * dt);
+      if (this.stamina <= 0.1) {
+        this.stamina = 0;
+        this.staminaExhausted = true;
+        this.isSprinting = false;
+      }
+    } else {
+      this.isSprinting = false;
+      if (!isRolling) {
+        const regenRate = this.nearbyFood
+          ? GAME_CONSTANTS.STAMINA_REGEN_FOOD
+          : GAME_CONSTANTS.STAMINA_REGEN_SLOW;
+        this.stamina = Math.min(GAME_CONSTANTS.STAMINA_MAX, this.stamina + regenRate * dt);
+        if (this.staminaExhausted && this.stamina >= 18) {
+          this.staminaExhausted = false;
+        }
+      }
+    }
+
+    let localState: 'idle' | 'walk' | 'jump' | 'roll' | 'cover' = 'idle';
+
+    // Apply physical gunshot recoil knockback impulse with crisp damping
+    if (Math.hypot(this.knockVx, this.knockVz) > 0.05) {
+      this.px += this.knockVx * dt;
+      this.pz += this.knockVz * dt;
+      const damp = Math.max(0, 1 - dt * 11);
+      this.knockVx *= damp;
+      this.knockVz *= damp;
+    }
+
+    if (isLocked) {
+      // Strictly immobilized while holding E to bury weapon or loot an ammo treasure box!
+      localState = 'idle';
+    } else if (isRolling) {
+      localState = 'roll';
+      this.px += this.rollDirX * GAME_CONSTANTS.ROLL_SPEED * dt;
+      this.pz += this.rollDirZ * GAME_CONSTANTS.ROLL_SPEED * dt;
+    } else if (move.len > 0.01) {
+      localState = this.crouchCover ? 'cover' : 'walk';
+      const blendWalk =
+        this.keys.has('AltLeft') || this.keys.has('AltRight') || this.keys.has('ControlLeft');
+      const speed = this.crouchCover
+        ? GAME_CONSTANTS.BLEND_WALK_SPEED * 0.92
+        : canAim
+        ? GAME_CONSTANTS.WALK_SPEED * 0.65
+        : this.isSprinting
+        ? GAME_CONSTANTS.SPRINT_SPEED
+        : blendWalk
+        ? GAME_CONSTANTS.BLEND_WALK_SPEED
+        : GAME_CONSTANTS.WALK_SPEED;
+      this.px += move.x * speed * dt;
+      this.pz += move.z * speed * dt;
+
+      const targetYaw = canAim
+        ? Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw))
+        : Math.atan2(move.x, move.z);
+      let diff = targetYaw - this.pRotY;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.pRotY += diff * Math.min(1, dt * 13);
+    } else if (canAim) {
+      // Face down-range smoothly while aiming!
+      const targetYaw = Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw));
+      let diff = targetYaw - this.pRotY;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.pRotY += diff * Math.min(1, dt * 14);
+      if (this.crouchCover) localState = 'cover';
+    } else if (this.crouchCover) {
+      localState = 'cover';
+    }
+
+    // Collisions & beach bounds
+    const resolved = resolveWorldBoundsAndCollisions(
+      this.px,
+      this.pz,
+      GAME_CONSTANTS.CRAB_BASE_RADIUS * this.playerScale
+    );
+    this.px = resolved.x;
+    this.pz = resolved.z;
+
+    // Vertical physics (gravity & landing)
+    const groundY = getTerrainHeight(this.px, this.pz);
+    if (!this.grounded || this.py > groundY + 0.01) {
+      this.vy -= GAME_CONSTANTS.GRAVITY * dt;
+      this.py += this.vy * dt;
+      if (this.py <= groundY) {
+        this.py = groundY;
+        if (!this.grounded && this.vy < -3) {
+          this.particles.spawnSandPuff(this.px, this.py, this.pz, 4, 0.75);
+        }
+        this.vy = 0;
+        this.grounded = true;
+      } else {
+        this.grounded = false;
+        if (!isRolling) localState = 'jump';
+      }
+    } else {
+      this.py = groundY;
+    }
+
+    // Apply immediately to local crab visual for zero-latency responsiveness
+    const myCrab = this.crabs.get(this.playerId);
+    if (myCrab) {
+      myCrab.root.position.set(this.px, this.py, this.pz);
+      myCrab.root.rotation.y = this.pRotY;
+      const isBurrowedNow = this.selfState.burrowRemainingMs > 0;
+      if (this.prevBurrowed && !isBurrowedNow) {
+        // Sand fountain burst right as crab pops back out of the sand!
+        this.sound.playSandScoop();
+        this.particles.spawnSandPuff(this.px, this.py, this.pz, 10, 1.3);
+      }
+      this.prevBurrowed = isBurrowedNow;
+
+      if (isBurrowedNow) {
+        myCrab.state = 'burrowed';
+      } else if (this.selfState.buryProgress > 0) {
+        myCrab.state = 'bury_gun';
+        if (now - this.lastSandScoopSfx > 290) {
+          this.lastSandScoopSfx = now;
+          this.sound.playSandScoop();
+        }
+      } else if (this.selfState.lootProgress > 0) {
+        myCrab.state = 'loot_box';
+        if (now - this.lastSandScoopSfx > 340) {
+          this.lastSandScoopSfx = now;
+          this.sound.playSandScoop();
+        }
+      } else if (myCrab.state !== 'knife_slash' && !(myCrab.state === 'dig' && localState === 'idle')) {
+        myCrab.state = localState;
+      }
+    }
+
+    // Send input state to server at 20Hz
+    if (now - this.lastNetSend >= 50) {
+      this.lastNetSend = now;
+      this.network.send({
+        type: 'input',
+        x: Math.round(this.px * 100) / 100,
+        y: Math.round(this.py * 100) / 100,
+        z: Math.round(this.pz * 100) / 100,
+        rotY: Math.round(this.pRotY * 100) / 100,
+        state: localState,
+      });
+    }
+  }
+
+  private updateCamera(dt: number, timeSec: number, now: number): void {
+    if (!this.joined) {
+      // Sweeping golden-hour orbit over the expanded island on the Join Screen
+      this.orbitAngle += dt * 0.1;
+      const rad = 68;
+      this.env.camera.position.set(
+        Math.cos(this.orbitAngle) * rad,
+        25 + Math.sin(this.orbitAngle * 2) * 3.0,
+        Math.sin(this.orbitAngle) * rad
+      );
+      this.env.camera.lookAt(6, 2.8, 5);
+      return;
+    }
+
+    // Call of Duty low-health dizzy sway & rhythmic heartbeat when injured!
+    let dizzyIntensity = 0;
+    if (this.selfState && this.selfState.alive && this.selfState.hp < this.selfState.maxHp) {
+      const hpRatio = this.selfState.hp / this.selfState.maxHp;
+      if (hpRatio <= 0.65) {
+        dizzyIntensity = Math.min(1, (0.65 - hpRatio) / 0.55);
+        const beatInterval = 960 - dizzyIntensity * 320;
+        if (now - this.lastHeartbeatAt >= beatInterval) {
+          this.lastHeartbeatAt = now;
+          this.sound.playHeartbeat(0.4 + dizzyIntensity * 0.6);
+        }
+      }
+    }
+
+    // Smooth ADS right-click zoom blend
+    const targetAim = this.isAiming && this.selfState?.alive && !this.isActionLocked() ? 1 : 0;
+    this.aimFactor += (targetAim - this.aimFactor) * Math.min(1, dt * 13);
+
+    // Smooth recoil & FOV spring recovery + ADS zoom (56° -> 36°) + sprint/dizzy FOV
+    const recoilDecay = Math.max(0, 1 - dt * 8.5);
+    this.recoilPitch *= recoilDecay;
+    this.recoilYaw *= recoilDecay;
+    this.recoilFov *= Math.max(0, 1 - dt * 10);
+    this.camShake = Math.max(0, this.camShake - dt * 1.8);
+
+    const dizzyFov = dizzyIntensity * Math.sin(timeSec * 3.8) * 2.4;
+    const sprintFov = this.isSprinting ? 3.5 : 0;
+    const aimZoomFov = -20.0 * this.aimFactor;
+    const targetFov = 56 + aimZoomFov + this.recoilFov + dizzyFov + sprintFov;
+    if (Math.abs(this.env.camera.fov - targetFov) > 0.05) {
+      this.env.camera.fov += (targetFov - this.env.camera.fov) * Math.min(1, dt * 14);
+      this.env.camera.updateProjectionMatrix();
+    }
+
+    const dizzyYaw = dizzyIntensity * Math.sin(timeSec * 2.3) * 0.045;
+    const dizzyPitch = dizzyIntensity * Math.cos(timeSec * 2.9) * 0.025;
+
+    const effectiveYaw = this.camYaw + this.recoilYaw + dizzyYaw;
+    const effectivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch, -1.26, 1.26);
+
+    // True 3D spherical look vector so you can smoothly aim all the way up into the sky or down at the sand!
+    const cosPitch = Math.cos(effectivePitch);
+    const lookDirX = -Math.sin(effectiveYaw) * cosPitch;
+    const lookDirY = -Math.sin(effectivePitch); // positive when looking up into the sky!
+    const lookDirZ = -Math.cos(effectiveYaw) * cosPitch;
+
+    const rightX = Math.cos(effectiveYaw);
+    const rightZ = -Math.sin(effectiveYaw);
+    const shoulderOffset = 1.05 * this.aimFactor;
+
+    const baseDist = this.crouchCover ? 7.0 : 8.2;
+    let dist = baseDist - this.aimFactor * 3.3;
+    // When looking steep upward into the sky, pull camera slightly closer to keep sand clearance crisp
+    if (effectivePitch < -0.15) {
+      const skyT = Math.min(1, (-effectivePitch - 0.15) / 1.05);
+      dist *= 1 - skyT * 0.42;
+    }
+
+    const pivotX = this.px + rightX * shoulderOffset;
+    const pivotY = this.py + (this.crouchCover ? 0.8 : 1.25) * this.playerScale;
+    const pivotZ = this.pz + rightZ * shoulderOffset;
+
+    const shakeX = (Math.random() - 0.5) * this.camShake;
+    const shakeY = (Math.random() - 0.5) * this.camShake;
+
+    const desiredX = pivotX - lookDirX * dist + shakeX;
+    const desiredZ = pivotZ - lookDirZ * dist;
+    const minGroundY = getTerrainHeight(desiredX, desiredZ) + 0.55;
+    const desiredY = Math.max(minGroundY, pivotY - lookDirY * dist) + shakeY;
+
+    const smooth = Math.min(1, dt * 20);
+    this.env.camera.position.x += (desiredX - this.env.camera.position.x) * smooth;
+    this.env.camera.position.y += (desiredY - this.env.camera.position.y) * smooth;
+    this.env.camera.position.z += (desiredZ - this.env.camera.position.z) * smooth;
+
+    // Aim straight along the true 3D look vector from the camera so sky aiming & crosshair align 100%!
+    const targetX = this.env.camera.position.x + lookDirX * 30;
+    const targetY = this.env.camera.position.y + lookDirY * 30;
+    const targetZ = this.env.camera.position.z + lookDirZ * 30;
+    this.env.camera.lookAt(targetX, targetY, targetZ);
+
+    // Subtle disoriented screen roll tilt when low HP (Call of Duty dizzy effect!)
+    if (dizzyIntensity > 0.01) {
+      this.env.camera.rotation.z += Math.sin(timeSec * 2.1) * 0.055 * dizzyIntensity;
+    }
+  }
+
+  private emitHud(): void {
+    const now = performance.now();
+    const rollRemaining = Math.max(0, this.rollCooldownEnd - now);
+    const rollReadyRatio = 1 - Math.min(1, rollRemaining / GAME_CONSTANTS.ROLL_COOLDOWN_MS);
+
+    this.callbacks.onHudUpdate({
+      connected: this.connected,
+      joined: this.joined,
+      pointerLocked: this.pointerLocked,
+      onlinePlayers: this.onlinePlayers,
+      npcCount: this.npcCount,
+      self: this.selfState,
+      leaderboard: this.leaderboard,
+      rollReadyRatio,
+      killedByBanner: this.killedByBanner,
+      nearAmmoBox: this.findNearestAmmoBox() !== null,
+      nearShotgun: this.isNearShotgun(),
+      crouchedInCover: this.crouchCover,
+      isAiming: this.isAiming,
+      staminaRatio: this.stamina / GAME_CONSTANTS.STAMINA_MAX,
+      isSprinting: this.isSprinting,
+      eatingFood: this.nearbyFood,
+    });
+  }
+
+  private loop = (now: number): void => {
+    this.rafId = requestAnimationFrame(this.loop);
+    const dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
+    this.lastFrameTime = now;
+    const timeSec = now / 1000;
+
+    this.updateLocalPlayer(dt, now);
+    this.updateCamera(dt, timeSec, now);
+
+    // Update sky, ocean waves, clouds, ambient seagulls, palm breeze, pirate flag & rustling cover bushes
+    this.env.update(timeSec, dt);
+    this.island.update(timeSec, this.joined ? this.px : undefined, this.joined ? this.pz : undefined);
+
+    // Update diving predator seagulls & compute directional screen-border warning if one targets us!
+    let threatGull: PredatorSeagullVisual | null = null;
+    for (const gull of this.predatorSeagulls.values()) {
+      gull.update(dt, timeSec);
+      if (
+        this.joined &&
+        this.selfState?.alive &&
+        gull.phase === 'dive' &&
+        gull.targetId === this.playerId
+      ) {
+        threatGull = gull;
+      }
+    }
+
+    if (threatGull) {
+      const dx = threatGull.root.position.x - this.px;
+      const dz = threatGull.root.position.z - this.pz;
+      const fwdX = -Math.sin(this.camYaw);
+      const fwdZ = -Math.cos(this.camYaw);
+      const rightX = Math.cos(this.camYaw);
+      const rightZ = -Math.sin(this.camYaw);
+      const dotFwd = dx * fwdX + dz * fwdZ;
+      const dotRight = dx * rightX + dz * rightZ;
+      const screenAngle = Math.atan2(dotRight, dotFwd); // 0 = top edge, +PI/2 = right, -PI/2 = left, PI = bottom
+      this.callbacks.onSeagullThreat(
+        true,
+        screenAngle,
+        (this.selfState?.burrowRemainingMs ?? 0) > 0
+      );
+    } else {
+      this.callbacks.onSeagullThreat(false, 0, false);
+    }
+
+    // Pulse ammo box rings & spin the special island Shotgun pickup!
+    for (const entry of this.ammoBoxVisuals.values()) {
+      const pulse = 0.94 + Math.sin(timeSec * 3.0) * 0.08;
+      entry.ring.scale.setScalar(pulse);
+    }
+    if (this.shotgunVisual) {
+      this.shotgunVisual.weaponPivot.rotation.y = timeSec * 1.85;
+      this.shotgunVisual.weaponPivot.position.y = 1.08 + Math.sin(timeSec * 2.8) * 0.16;
+      const pulse = 0.92 + Math.sin(timeSec * 4.2) * 0.1;
+      this.shotgunVisual.ring.scale.setScalar(pulse);
+    }
+
+    // Update all crabs & emit occasional ambient sand/water particles
+    const emitParticlesNow = now - this.lastParticleTick > 180;
+    if (emitParticlesNow) this.lastParticleTick = now;
+
+    for (const [id, crab] of this.crabs) {
+      const isLocal = id === this.playerId;
+      const gx = crab.root.position.x;
+      const gz = crab.root.position.z;
+      const groundY = getTerrainHeight(gx, gz);
+      crab.update(dt, timeSec, groundY, isLocal);
+
+      if (emitParticlesNow) {
+        if (crab.state === 'bury_gun') {
+          this.particles.spawnSandPuff(gx, groundY, gz, 2, 0.85);
+        } else if (isLocal && this.isSprinting) {
+          this.particles.spawnSandPuff(gx, groundY, gz, 1, 0.72);
+        } else if (crab.state === 'dig' && Math.random() < 0.35) {
+          this.particles.spawnSandPuff(gx, groundY, gz, 1, 0.65);
+        } else if (crab.state === 'roll') {
+          this.particles.spawnSandPuff(gx, groundY, gz, 2, 0.7);
+        } else if (crab.state === 'panic' && Math.random() < 0.45) {
+          this.particles.spawnSandPuff(gx, groundY, gz, 1, 0.65);
+        } else if (groundY < 0.05 && (crab.state === 'walk' || crab.state === 'wade') && Math.random() < 0.25) {
+          this.particles.spawnWaterSplash(gx, 0.02, gz, 1);
+        }
+      }
+    }
+
+    this.particles.update(dt);
+    this.env.renderer.render(this.env.scene, this.env.camera);
+
+    // Smoothly keep stamina bar & roll cooldown UI updated at 60fps
+    if (this.joined && (this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60)) {
+      this.emitHud();
+    }
+  };
+
+  public dispose(): void {
+    cancelAnimationFrame(this.rafId);
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    this.network.dispose();
+  }
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}

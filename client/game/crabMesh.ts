@@ -1,0 +1,760 @@
+import * as THREE from 'three';
+import type { CrabActionState, WeaponVisualState } from '../../shared/protocol';
+import { buildBlunderbussShotgunModel } from './pickupsMesh';
+import {
+  addToonOutline,
+  createStylizedMaterial,
+  getShellTexture,
+  getWoodTexture,
+} from './toonMaterials';
+
+// Unique mottled volcanic-crimson chitin crab materials (mature, painterly stylized look!)
+const shellTex = getShellTexture();
+const shellMat = createStylizedMaterial(
+  0xd45238,
+  {
+    map: shellTex,
+    roughness: 0.38,
+    metalness: 0.1,
+  },
+  0.42
+);
+const ridgeMat = createStylizedMaterial(0x8e271c, { roughness: 0.5, metalness: 0.08 });
+const shellBellyMat = createStylizedMaterial(0xd9a87e, { roughness: 0.72 });
+const legMat = createStylizedMaterial(0xa83223, { roughness: 0.55 });
+const legTipMat = createStylizedMaterial(0x521914, { roughness: 0.65 });
+const eyeWhiteMat = createStylizedMaterial(0xf2ece0, { roughness: 0.3 });
+const pupilMat = new THREE.MeshBasicMaterial({ color: 0x120d0c });
+
+const pistolWoodMat = createStylizedMaterial(0x522c17, { map: getWoodTexture(), roughness: 0.8 });
+const pistolMetalMat = createStylizedMaterial(0x2e343c, { roughness: 0.4, metalness: 0.75 });
+const pistolBrassMat = createStylizedMaterial(0xd4a438, { roughness: 0.32, metalness: 0.8 });
+
+const knifeBladeMat = createStylizedMaterial(0xcbd6e0, { roughness: 0.25, metalness: 0.85 });
+const knifeHiltMat = createStylizedMaterial(0x472916, { roughness: 0.85 });
+const sandMoundMat = createStylizedMaterial(0xd4b685, { roughness: 0.92 });
+
+// Shared primitive geometries
+const bodyGeo = new THREE.SphereGeometry(0.68, 16, 12);
+bodyGeo.scale(1.22, 0.58, 0.96);
+
+const ridgeGeo = new THREE.BoxGeometry(0.95, 0.14, 0.22);
+const bellyGeo = new THREE.SphereGeometry(0.58, 10, 8);
+bellyGeo.scale(1.08, 0.42, 0.88);
+
+const eyeStalkGeo = new THREE.CylinderGeometry(0.05, 0.068, 0.32, 6);
+const eyeBallGeo = new THREE.SphereGeometry(0.135, 10, 8);
+const pupilGeo = new THREE.SphereGeometry(0.068, 8, 6);
+
+const armGeo = new THREE.CylinderGeometry(0.085, 0.1, 0.44, 6);
+const clawGeo = new THREE.SphereGeometry(0.24, 10, 8);
+clawGeo.scale(1.12, 0.82, 1.38);
+const pincerGeo = new THREE.ConeGeometry(0.11, 0.34, 6);
+
+// Articulated 2-segment crab leg (upper femur + angled lower shin tip so walking motion is super clear!)
+const upperLegGeo = new THREE.CylinderGeometry(0.055, 0.072, 0.44, 6);
+upperLegGeo.rotateZ(Math.PI / 2);
+upperLegGeo.translate(0.22, 0, 0);
+
+const lowerLegGeo = new THREE.ConeGeometry(0.058, 0.56, 6);
+lowerLegGeo.rotateZ(Math.PI);
+lowerLegGeo.translate(0, -0.28, 0);
+
+const sandMoundGeo = new THREE.ConeGeometry(0.64, 0.42, 9);
+sandMoundGeo.translate(0, 0.18, 0);
+
+const burrowMoundGeo = new THREE.SphereGeometry(0.95, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+burrowMoundGeo.scale(1.18, 0.58, 1.18);
+
+const shadowGeo = new THREE.CircleGeometry(0.92, 14);
+shadowGeo.rotateX(-Math.PI / 2);
+const shadowMat = new THREE.MeshBasicMaterial({
+  color: 0x1f1710,
+  transparent: true,
+  opacity: 0.3,
+  depthWrite: false,
+});
+
+function buildFlintlockPistol(): THREE.Group {
+  const g = new THREE.Group();
+
+  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.36, 0.15), pistolWoodMat);
+  grip.position.set(0, -0.1, -0.14);
+  grip.rotation.x = 0.45;
+
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.13, 0.48), pistolWoodMat);
+  stock.position.set(0, 0.04, 0.12);
+
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.07, 0.68, 8), pistolMetalMat);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.11, 0.25);
+
+  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.06, 0.1, 8), pistolBrassMat);
+  muzzle.rotation.x = Math.PI / 2;
+  muzzle.position.set(0, 0.11, 0.58);
+
+  const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.08, 7, 6), pistolBrassMat);
+  pommel.position.set(0, -0.25, -0.22);
+
+  const hammer = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.14, 0.08), pistolBrassMat);
+  hammer.position.set(0.04, 0.17, -0.02);
+  hammer.rotation.x = -0.35;
+
+  g.add(grip, stock, barrel, muzzle, pommel, hammer);
+  return g;
+}
+
+function buildSmallKnife(): THREE.Group {
+  const g = new THREE.Group();
+
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.26, 6), knifeHiltMat);
+  handle.rotation.x = Math.PI / 2;
+  handle.position.set(0, 0, -0.06);
+
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 0.06), pistolBrassMat);
+  guard.position.set(0, 0, 0.08);
+
+  const blade = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.54, 4), knifeBladeMat);
+  blade.scale.set(0.42, 1, 1.18);
+  blade.rotation.x = Math.PI / 2;
+  blade.position.set(0, 0, 0.36);
+
+  g.add(handle, guard, blade);
+  return g;
+}
+
+interface LegRig {
+  hip: THREE.Group;
+  knee: THREE.Group;
+  side: -1 | 1;
+}
+
+export class CrabVisual {
+  public readonly root: THREE.Group;
+  private readonly bodyPivot: THREE.Group;
+  private readonly leftClaw: THREE.Group;
+  private readonly rightClaw: THREE.Group;
+  private readonly leftLegs: LegRig[] = [];
+  private readonly rightLegs: LegRig[] = [];
+  private readonly pistolInClaw: THREE.Group;
+  private readonly shotgunInClaw: THREE.Group;
+  private readonly knifeInClaw: THREE.Group;
+  private readonly droppedPistol: THREE.Group;
+  private readonly droppedShotgun: THREE.Group;
+  private readonly buryMound: THREE.Mesh;
+  private readonly burrowMound: THREE.Mesh;
+  private readonly groundShadow: THREE.Mesh;
+
+  private chatSprite: THREE.Sprite | null = null;
+  private currentChatText = '';
+
+  private hpSprite: THREE.Sprite | null = null;
+  private hpCanvas: HTMLCanvasElement | null = null;
+  private hpTex: THREE.CanvasTexture | null = null;
+  private renderedHp = -1;
+
+  public targetX = 0;
+  public targetY = 0;
+  public targetZ = 0;
+  public targetRotY = 0;
+  public scale = 1;
+  public hp = 100;
+  public maxHp = 100;
+  public state: CrabActionState = 'idle';
+  public weapon: WeaponVisualState = 'hidden';
+  public buryProgress = 0;
+
+  private prevPosX = 0;
+  private prevPosZ = 0;
+  private hasPrevPos = false;
+  private smoothSpeed = 0;
+
+  private animPhase = Math.random() * Math.PI * 2;
+  private rollAngle = 0;
+  private slashAnim = 0;
+  private recoilAnim = 0;
+  private hitFlinch = 0;
+  private burrowDepth = 0; // 0 = above sand, 1 = fully hidden underground!
+
+  constructor(scale: number) {
+    this.scale = scale;
+    this.root = new THREE.Group();
+
+    this.groundShadow = new THREE.Mesh(shadowGeo, shadowMat);
+    this.groundShadow.position.y = 0.03;
+    this.root.add(this.groundShadow);
+
+    this.bodyPivot = new THREE.Group();
+    this.bodyPivot.position.y = 0.52;
+    this.root.add(this.bodyPivot);
+
+    // Armored mottled carapace + subtle dorsal chitin ridges
+    const shell = new THREE.Mesh(bodyGeo, shellMat);
+    shell.castShadow = true;
+    shell.receiveShadow = true;
+    addToonOutline(shell, 1.045);
+    this.bodyPivot.add(shell);
+
+    const ridge1 = new THREE.Mesh(ridgeGeo, ridgeMat);
+    ridge1.position.set(0, 0.34, -0.05);
+    ridge1.scale.set(0.85, 0.8, 1.1);
+    const ridge2 = new THREE.Mesh(ridgeGeo, ridgeMat);
+    ridge2.position.set(0, 0.28, -0.34);
+    ridge2.scale.set(0.62, 0.75, 0.9);
+    this.bodyPivot.add(ridge1, ridge2);
+
+    const belly = new THREE.Mesh(bellyGeo, shellBellyMat);
+    belly.position.y = -0.14;
+    this.bodyPivot.add(belly);
+
+    // Expressive stalked crab eyes (sleeker proportions)
+    for (const side of [-1, 1]) {
+      const stalk = new THREE.Mesh(eyeStalkGeo, ridgeMat);
+      stalk.position.set(side * 0.3, 0.34, 0.44);
+      stalk.rotation.z = -side * 0.2;
+      stalk.rotation.x = 0.22;
+
+      const eye = new THREE.Mesh(eyeBallGeo, eyeWhiteMat);
+      eye.position.set(0, 0.18, 0.02);
+
+      const pupil = new THREE.Mesh(pupilGeo, pupilMat);
+      pupil.position.set(0, 0.01, 0.1);
+      eye.add(pupil);
+
+      stalk.add(eye);
+      this.bodyPivot.add(stalk);
+    }
+
+    // Articulated Pincers
+    this.leftClaw = this.createClaw(-1);
+    this.leftClaw.position.set(-0.64, 0.04, 0.42);
+    this.bodyPivot.add(this.leftClaw);
+
+    this.rightClaw = this.createClaw(1);
+    this.rightClaw.position.set(0.64, 0.04, 0.42);
+    this.bodyPivot.add(this.rightClaw);
+
+    // Hidden Pirate Pistol
+    this.pistolInClaw = buildFlintlockPistol();
+    this.pistolInClaw.position.set(0.08, 0.14, 0.42);
+    this.pistolInClaw.scale.setScalar(1.38);
+    this.pistolInClaw.visible = false;
+    this.rightClaw.add(this.pistolInClaw);
+
+    // Special Double-Barrel Blunderbuss Shotgun
+    this.shotgunInClaw = buildBlunderbussShotgunModel();
+    this.shotgunInClaw.position.set(0.04, 0.16, 0.36);
+    this.shotgunInClaw.scale.setScalar(1.22);
+    this.shotgunInClaw.visible = false;
+    this.rightClaw.add(this.shotgunInClaw);
+
+    // Small Pirate Knife
+    this.knifeInClaw = buildSmallKnife();
+    this.knifeInClaw.position.set(0.06, 0.12, 0.42);
+    this.knifeInClaw.scale.setScalar(1.32);
+    this.knifeInClaw.visible = false;
+    this.rightClaw.add(this.knifeInClaw);
+
+    // Dropped firearm + growing sand mound during Hold-E bury
+    this.droppedPistol = buildFlintlockPistol();
+    this.droppedPistol.position.set(0.05, 0.14, 1.05);
+    this.droppedPistol.rotation.set(0, 0.65, Math.PI / 2);
+    this.droppedPistol.scale.setScalar(1.42);
+    this.droppedPistol.visible = false;
+    this.root.add(this.droppedPistol);
+
+    this.droppedShotgun = buildBlunderbussShotgunModel();
+    this.droppedShotgun.position.set(0.05, 0.16, 1.08);
+    this.droppedShotgun.rotation.set(0, 0.55, Math.PI / 2);
+    this.droppedShotgun.scale.setScalar(1.28);
+    this.droppedShotgun.visible = false;
+    this.root.add(this.droppedShotgun);
+
+    this.buryMound = new THREE.Mesh(sandMoundGeo, sandMoundMat);
+    this.buryMound.position.set(0.05, 0.02, 1.05);
+    this.buryMound.visible = false;
+    this.root.add(this.buryMound);
+
+    // Distinct centered sand burrow dome when player hides completely under the sand!
+    this.burrowMound = new THREE.Mesh(burrowMoundGeo, sandMoundMat);
+    this.burrowMound.position.set(0, -0.04, 0);
+    this.burrowMound.receiveShadow = true;
+    this.burrowMound.visible = false;
+    this.root.add(this.burrowMound);
+
+    // Six articulated 2-segment crab legs clearly protruding to both sides!
+    const legZOffsets = [0.24, -0.02, -0.28];
+    for (let i = 0; i < 3; i++) {
+      const lRig = this.createArticulatedLeg(-1, legZOffsets[i]);
+      this.bodyPivot.add(lRig.hip);
+      this.leftLegs.push(lRig);
+
+      const rRig = this.createArticulatedLeg(1, legZOffsets[i]);
+      this.bodyPivot.add(rRig.hip);
+      this.rightLegs.push(rRig);
+    }
+
+    this.root.scale.setScalar(scale);
+  }
+
+  private createArticulatedLeg(side: -1 | 1, zOffset: number): LegRig {
+    const hip = new THREE.Group();
+    hip.position.set(side * 0.64, -0.04, zOffset);
+
+    const upper = new THREE.Mesh(upperLegGeo, legMat);
+    upper.scale.x = side; // points outward left (-1) or right (+1)
+    upper.castShadow = true;
+    hip.add(upper);
+
+    const knee = new THREE.Group();
+    knee.position.set(side * 0.42, 0, 0);
+    const lower = new THREE.Mesh(lowerLegGeo, legTipMat);
+    lower.rotation.z = side * 0.24;
+    lower.castShadow = true;
+    knee.add(lower);
+    hip.add(knee);
+
+    return { hip, knee, side };
+  }
+
+  private createClaw(side: number): THREE.Group {
+    const g = new THREE.Group();
+    const arm = new THREE.Mesh(armGeo, legMat);
+    arm.rotation.x = Math.PI / 2;
+    arm.position.set(side * 0.06, 0, 0.14);
+    g.add(arm);
+
+    const bulb = new THREE.Mesh(clawGeo, shellMat);
+    bulb.position.set(side * 0.06, 0.05, 0.42);
+    bulb.castShadow = true;
+    addToonOutline(bulb, 1.055);
+    g.add(bulb);
+
+    const upperPincer = new THREE.Mesh(pincerGeo, ridgeMat);
+    upperPincer.rotation.x = Math.PI / 2 - 0.22;
+    upperPincer.position.set(side * 0.04, 0.12, 0.67);
+    g.add(upperPincer);
+
+    const lowerPincer = new THREE.Mesh(pincerGeo, shellBellyMat);
+    lowerPincer.rotation.x = Math.PI / 2 + 0.25;
+    lowerPincer.position.set(side * 0.04, -0.02, 0.65);
+    g.add(lowerPincer);
+
+    return g;
+  }
+
+  public setScale(scale: number): void {
+    if (Math.abs(this.scale - scale) > 0.01) {
+      this.scale = scale;
+      this.root.scale.setScalar(scale);
+    }
+  }
+
+  /**
+   * Shows a clean floating HP bar above the crab whenever it has taken damage (hp < maxHp).
+   */
+  public setHealth(hp: number, maxHp: number): void {
+    this.hp = hp;
+    this.maxHp = maxHp;
+
+    const showBar = hp < maxHp && hp > 0;
+    if (!showBar) {
+      if (this.hpSprite) {
+        this.hpSprite.visible = false;
+      }
+      this.renderedHp = hp;
+      return;
+    }
+
+    if (!this.hpSprite) {
+      this.hpCanvas = document.createElement('canvas');
+      this.hpCanvas.width = 160;
+      this.hpCanvas.height = 28;
+      this.hpTex = new THREE.CanvasTexture(this.hpCanvas);
+      const mat = new THREE.SpriteMaterial({
+        map: this.hpTex,
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+      });
+      this.hpSprite = new THREE.Sprite(mat);
+      this.hpSprite.scale.set(1.55, 0.27, 1);
+      this.hpSprite.position.set(0, 1.55, 0);
+      this.hpSprite.renderOrder = 11; // Always renders cleanly over ocean!
+      this.root.add(this.hpSprite);
+    }
+
+    this.hpSprite.visible = true;
+    if (this.renderedHp !== hp && this.hpCanvas && this.hpTex) {
+      this.renderedHp = hp;
+      const ctx = this.hpCanvas.getContext('2d')!;
+      ctx.clearRect(0, 0, 160, 28);
+
+      const ratio = Math.max(0, Math.min(1, hp / maxHp));
+      // Sleek dark track
+      ctx.fillStyle = 'rgba(16, 12, 10, 0.85)';
+      roundRect(ctx, 4, 4, 152, 20, 8);
+      ctx.fill();
+
+      // Dynamic health fill (emerald -> amber -> crimson)
+      const fillColor = ratio > 0.6 ? '#4ce08a' : ratio > 0.34 ? '#f2b838' : '#eb3434';
+      const fillW = Math.max(8, Math.round(144 * ratio));
+      ctx.fillStyle = fillColor;
+      roundRect(ctx, 8, 8, fillW, 12, 5);
+      ctx.fill();
+
+      // Crisp subtle border
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 2;
+      roundRect(ctx, 4, 4, 152, 20, 8);
+      ctx.stroke();
+
+      this.hpTex.needsUpdate = true;
+    }
+  }
+
+  public setChatText(text?: string): void {
+    const clean = text ?? '';
+    if (clean === this.currentChatText) return;
+    this.currentChatText = clean;
+
+    if (!clean) {
+      if (this.chatSprite) {
+        this.root.remove(this.chatSprite);
+        (this.chatSprite.material as THREE.SpriteMaterial).map?.dispose();
+        this.chatSprite.material.dispose();
+        this.chatSprite = null;
+      }
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 460;
+    canvas.height = 132;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, 460, 132);
+      ctx.font = 'bold 25px "Nunito", "Trebuchet MS", sans-serif';
+      const lines = wrapText(ctx, clean, 404).slice(0, 2);
+      const boxH = lines.length === 1 ? 64 : 94;
+      const topY = lines.length === 1 ? 32 : 10;
+
+      ctx.fillStyle = 'rgba(25, 22, 20, 0.88)';
+      ctx.strokeStyle = 'rgba(246, 228, 196, 0.72)';
+      ctx.lineWidth = 4;
+      roundRect(ctx, 14, topY, 432, boxH, 20);
+      ctx.fill();
+      ctx.stroke();
+
+      const botY = topY + boxH;
+      ctx.beginPath();
+      ctx.moveTo(216, botY - 1);
+      ctx.lineTo(230, botY + 18);
+      ctx.lineTo(244, botY - 1);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = '#faf5ea';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (lines.length === 1) {
+        ctx.fillText(lines[0], 230, topY + boxH / 2);
+      } else {
+        ctx.fillText(lines[0], 230, topY + 31);
+        ctx.fillText(lines[1], 230, topY + 64);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.needsUpdate = true;
+    // CRITICAL FIX: depthWrite: false + renderOrder: 10 prevents ocean transparency overlay artifact!
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+    });
+
+    if (this.chatSprite) {
+      (this.chatSprite.material as THREE.SpriteMaterial).map?.dispose();
+      this.chatSprite.material.dispose();
+      this.chatSprite.material = mat;
+    } else {
+      this.chatSprite = new THREE.Sprite(mat);
+      this.chatSprite.scale.set(3.75, 1.08, 1);
+      this.chatSprite.position.set(0, 2.15, 0);
+      this.chatSprite.renderOrder = 10;
+      this.root.add(this.chatSprite);
+    }
+  }
+
+  public triggerSlash(): void {
+    this.slashAnim = 1.0;
+  }
+
+  public triggerRecoil(): void {
+    this.recoilAnim = 1.0;
+  }
+
+  public triggerHitFlinch(): void {
+    this.hitFlinch = 1.0;
+  }
+
+  public update(dt: number, time: number, groundY: number, isLocalPlayer: boolean): void {
+    if (!isLocalPlayer) {
+      const lerpFactor = Math.min(1, dt * 13);
+      this.root.position.x += (this.targetX - this.root.position.x) * lerpFactor;
+      this.root.position.y += (this.targetY - this.root.position.y) * lerpFactor;
+      this.root.position.z += (this.targetZ - this.root.position.z) * lerpFactor;
+
+      let diff = this.targetRotY - this.root.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this.root.rotation.y += diff * Math.min(1, dt * 14);
+    }
+
+    // Compute true world movement speed so player & NPC legs ALWAYS scuttle visibly when moving!
+    if (this.hasPrevPos && dt > 0.0001) {
+      const moved = Math.hypot(
+        this.root.position.x - this.prevPosX,
+        this.root.position.z - this.prevPosZ
+      );
+      const instSpeed = moved / dt;
+      this.smoothSpeed += (instSpeed - this.smoothSpeed) * Math.min(1, dt * 15);
+    }
+    this.prevPosX = this.root.position.x;
+    this.prevPosZ = this.root.position.z;
+    this.hasPrevPos = true;
+
+    const isActuallyMoving =
+      this.smoothSpeed > 0.35 ||
+      this.state === 'walk' ||
+      this.state === 'wade' ||
+      this.state === 'panic';
+
+    // Ground shadow
+    const heightAboveGround = Math.max(0, this.root.position.y - groundY);
+    this.groundShadow.position.y = -heightAboveGround / this.scale + 0.04;
+    const shadowScale = Math.max(0.45, 1 - heightAboveGround * 0.16);
+    this.groundShadow.scale.setScalar(shadowScale);
+
+    // Smoothly dive underground into sand when burrowed, and burst back up when surfacing!
+    const targetBurrow = this.state === 'burrowed' ? 1 : 0;
+    this.burrowDepth += (targetBurrow - this.burrowDepth) * Math.min(1, dt * 11);
+
+    // Weapon & bury visuals (hidden when underground)
+    const isBurying = this.state === 'bury_gun';
+    const fullyUnderground = this.burrowDepth > 0.72;
+    this.pistolInClaw.visible = this.weapon === 'pistol' && !isBurying && !fullyUnderground;
+    this.shotgunInClaw.visible = this.weapon === 'shotgun' && !isBurying && !fullyUnderground;
+    this.knifeInClaw.visible = (this.weapon === 'knife' || this.slashAnim > 0.05) && !fullyUnderground;
+
+    this.burrowMound.visible = this.burrowDepth > 0.04;
+    if (this.burrowMound.visible) {
+      const rumble = Math.sin(time * 16) * 0.03 * this.burrowDepth;
+      this.burrowMound.scale.set(
+        0.5 + this.burrowDepth * 0.6 + rumble,
+        0.15 + this.burrowDepth * 0.95,
+        0.5 + this.burrowDepth * 0.6 - rumble
+      );
+    }
+
+    this.droppedPistol.visible = isBurying && this.weapon !== 'shotgun';
+    this.droppedShotgun.visible = isBurying && this.weapon === 'shotgun';
+    this.buryMound.visible = isBurying;
+    if (isBurying) {
+      const p = Math.max(0.05, this.buryProgress);
+      this.buryMound.scale.set(0.55 + p * 0.72, 0.18 + p * 1.15, 0.55 + p * 0.72);
+      this.droppedPistol.position.y = 0.14 - p * 0.13;
+      this.droppedShotgun.position.y = 0.16 - p * 0.14;
+    }
+
+    // Advance leg scuttle clock proportional to real speed (extra frantic when panicking!)
+    const scuttleRate =
+      this.state === 'panic'
+        ? 30
+        : isActuallyMoving
+        ? Math.max(12, Math.min(26, this.smoothSpeed * 4.2))
+        : 3.2;
+    this.animPhase += dt * scuttleRate;
+
+    this.bodyPivot.position.y = 0.52;
+    this.bodyPivot.rotation.set(0, 0, 0);
+    this.bodyPivot.scale.set(1, 1, 1);
+    this.leftClaw.rotation.set(0, 0, 0);
+    this.rightClaw.rotation.set(0, 0, 0);
+
+    if (this.state === 'roll') {
+      this.rollAngle += dt * 18.5;
+      this.bodyPivot.rotation.x = this.rollAngle;
+      this.bodyPivot.position.y = 0.58;
+      this.bodyPivot.scale.set(0.95, 1.05, 0.95);
+    } else {
+      this.rollAngle = 0;
+
+      if (this.state === 'jump') {
+        this.bodyPivot.scale.set(0.94, 1.12, 0.94);
+        this.leftClaw.rotation.x = -0.45;
+        this.rightClaw.rotation.x = -0.45;
+      } else if (this.state === 'bury_gun' || this.state === 'loot_box') {
+        const scoop = Math.sin(time * 22);
+        this.bodyPivot.position.y = 0.39;
+        this.bodyPivot.rotation.x = 0.3;
+        this.leftClaw.rotation.x = 0.42 + scoop * 0.52;
+        this.leftClaw.rotation.y = 0.35;
+        this.rightClaw.rotation.x = 0.42 - scoop * 0.52;
+        this.rightClaw.rotation.y = -0.35;
+      } else if (this.state === 'cover') {
+        // Low tactical crouch behind rocks or inside tropical cover plants!
+        this.bodyPivot.position.y = 0.27 + (isActuallyMoving ? Math.abs(Math.sin(this.animPhase)) * 0.035 : 0);
+        this.bodyPivot.scale.set(1.06, 0.74, 1.06);
+        this.bodyPivot.rotation.x = 0.14;
+        this.leftClaw.rotation.x = 0.28;
+        this.leftClaw.rotation.y = 0.36;
+        this.rightClaw.rotation.x = 0.28;
+        this.rightClaw.rotation.y = -0.36;
+      } else if (this.state === 'dig') {
+        const scoop = Math.sin(time * 16 + this.animPhase * 0.1);
+        this.bodyPivot.position.y = 0.28 + Math.abs(scoop) * 0.06;
+        this.bodyPivot.rotation.x = 0.28;
+        this.leftClaw.rotation.x = 0.4 + scoop * 0.45;
+        this.rightClaw.rotation.x = 0.4 - scoop * 0.45;
+      } else if (this.state === 'panic') {
+        // Pure terror! Flailing claws high overhead while sprinting wildly!
+        const flail = Math.sin(time * 26 + this.animPhase * 0.15);
+        this.bodyPivot.position.y = 0.56 + Math.abs(Math.sin(this.animPhase)) * 0.13;
+        this.bodyPivot.rotation.z = Math.sin(this.animPhase) * 0.18;
+        this.bodyPivot.rotation.x = -0.14;
+        this.leftClaw.rotation.x = -1.15 + flail * 0.45;
+        this.leftClaw.rotation.z = -0.35 + flail * 0.25;
+        this.rightClaw.rotation.x = -1.15 - flail * 0.45;
+        this.rightClaw.rotation.z = 0.35 - flail * 0.25;
+      } else if (this.state === 'talk') {
+        const wave = Math.sin(time * 11 + this.animPhase * 0.2);
+        this.bodyPivot.position.y = 0.52 + Math.abs(wave) * 0.05;
+        this.leftClaw.rotation.x = -0.52 + wave * 0.32;
+        this.rightClaw.rotation.x = -0.52 - wave * 0.32;
+      } else if (isActuallyMoving) {
+        // Energetic crab scuttle bounce & sway
+        this.bodyPivot.position.y = 0.52 + Math.abs(Math.sin(this.animPhase)) * 0.075;
+        this.bodyPivot.rotation.z = Math.sin(this.animPhase) * 0.085;
+        this.leftClaw.rotation.x = Math.sin(this.animPhase) * 0.18;
+        this.rightClaw.rotation.x = -Math.sin(this.animPhase) * 0.18;
+      } else {
+        this.bodyPivot.position.y = 0.52 + Math.sin(time * 2.6 + this.animPhase * 0.1) * 0.03;
+      }
+    }
+
+    // Sink body cleanly underground when burrowed!
+    if (this.burrowDepth > 0.01) {
+      this.bodyPivot.position.y -= this.burrowDepth * 1.28;
+      this.bodyPivot.rotation.x += this.burrowDepth * 0.35;
+      this.groundShadow.visible = this.burrowDepth < 0.65;
+    } else {
+      this.groundShadow.visible = true;
+    }
+
+    // Hit flinch wobble when damaged
+    if (this.hitFlinch > 0) {
+      this.hitFlinch = Math.max(0, this.hitFlinch - dt * 5.0);
+      this.bodyPivot.rotation.z += Math.sin(this.hitFlinch * Math.PI * 3) * 0.35 * this.hitFlinch;
+      this.bodyPivot.scale.multiplyScalar(1 + this.hitFlinch * 0.1);
+    }
+
+    // Firearm draw + punchy recoil kick
+    if (this.recoilAnim > 0) {
+      this.recoilAnim = Math.max(0, this.recoilAnim - dt * 4.5);
+    }
+    if (this.pistolInClaw.visible || this.shotgunInClaw.visible) {
+      const heavy = this.shotgunInClaw.visible ? 1.35 : 1.0;
+      const kick = Math.sin(this.recoilAnim * Math.PI * 0.85) * heavy;
+      this.rightClaw.rotation.x = -0.25 - kick * 0.92;
+      this.rightClaw.rotation.y = -0.15 + kick * 0.14;
+      this.bodyPivot.rotation.x -= kick * 0.28;
+      this.bodyPivot.position.z = -kick * 0.16;
+    } else {
+      this.bodyPivot.position.z = 0;
+    }
+
+    // Knife slash swing
+    if (this.slashAnim > 0) {
+      this.slashAnim = Math.max(0, this.slashAnim - dt * 3.4);
+      const swing = Math.sin(this.slashAnim * Math.PI);
+      this.rightClaw.rotation.y = -0.7 + swing * 1.55;
+      this.rightClaw.rotation.x = -0.35 * swing;
+    }
+
+    // Multi-axis articulated leg scuttling (clearly visible from behind AND sides!)
+    const stepAmp = isActuallyMoving && this.state !== 'roll' && this.state !== 'jump' ? 1.0 : 0.08;
+    const isAirborne = this.state === 'jump';
+    for (let i = 0; i < 3; i++) {
+      const phaseL = this.animPhase + i * 2.1;
+      const phaseR = this.animPhase + i * 2.1 + Math.PI;
+
+      const liftL = Math.max(0, Math.sin(phaseL)) * 0.58 * stepAmp;
+      const strideL = Math.cos(phaseL) * 0.45 * stepAmp;
+      const liftR = Math.max(0, Math.sin(phaseR)) * 0.58 * stepAmp;
+      const strideR = Math.cos(phaseR) * 0.45 * stepAmp;
+
+      // Hip lifts leg up/down (rotation.z) AND sweeps forward/back (rotation.y)!
+      this.leftLegs[i].hip.rotation.z = isAirborne ? 0.35 : -liftL;
+      this.leftLegs[i].hip.rotation.y = strideL;
+      this.leftLegs[i].knee.rotation.z = isAirborne ? 0.25 : liftL * 0.6;
+
+      this.rightLegs[i].hip.rotation.z = isAirborne ? -0.35 : liftR;
+      this.rightLegs[i].hip.rotation.y = -strideR;
+      this.rightLegs[i].knee.rotation.z = isAirborne ? -0.25 : -liftR * 0.6;
+    }
+
+    // Raise chat bubble above HP bar if both are visible
+    if (this.chatSprite) {
+      const baseH = this.hpSprite && this.hpSprite.visible ? 2.42 : 2.12;
+      this.chatSprite.position.y = baseH + Math.sin(time * 3.4) * 0.06;
+    }
+  }
+
+  public dispose(): void {
+    if (this.chatSprite) {
+      (this.chatSprite.material as THREE.SpriteMaterial).map?.dispose();
+      this.chatSprite.material.dispose();
+    }
+    if (this.hpSprite) {
+      this.hpTex?.dispose();
+      this.hpSprite.material.dispose();
+    }
+  }
+}
+
+function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const words = text.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const w of words) {
+    const test = current ? `${current} ${w}` : w;
+    if (ctx.measureText(test).width > maxWidth && current) {
+      lines.push(current);
+      current = w;
+    } else {
+      current = test;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function roundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}

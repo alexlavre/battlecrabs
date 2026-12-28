@@ -1,0 +1,416 @@
+import { CRAB_PANIC_LINES, GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
+import type { CrabActionState, CrabSnapshot } from '../shared/protocol.js';
+import {
+  findSafeBeachSpawn,
+  getIslandCoastRadius,
+  getTerrainHeight,
+  resolveWorldBoundsAndCollisions,
+} from '../shared/worldData.js';
+
+export interface NpcCrab {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  scale: number;
+  hp: number;
+  maxHp: number;
+  lastDamagedAt: number;
+  state: CrabActionState;
+  speed: number;
+  targetX: number;
+  targetZ: number;
+  stateTimer: number;
+  panicUntil: number;
+  talkPartnerId: string | null;
+  chatText?: string;
+  chatUntil: number;
+  respawnAt: number;
+}
+
+function randomId(): string {
+  return 'c_' + Math.random().toString(36).slice(2, 10);
+}
+
+function randomRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+export class NpcManager {
+  public npcs: Map<string, NpcCrab> = new Map();
+
+  constructor(count: number = GAME_CONSTANTS.NPC_COUNT) {
+    for (let i = 0; i < count; i++) {
+      this.spawnNpc(true);
+    }
+  }
+
+  private spawnNpc(initial: boolean): NpcCrab {
+    const pos = findSafeBeachSpawn();
+    const scale = randomRange(GAME_CONSTANTS.CRAB_MIN_SCALE, GAME_CONSTANTS.CRAB_MAX_SCALE);
+    const id = randomId();
+
+    const npc: NpcCrab = {
+      id,
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      rotY: Math.random() * Math.PI * 2,
+      scale,
+      hp: GAME_CONSTANTS.CRAB_MAX_HP,
+      maxHp: GAME_CONSTANTS.CRAB_MAX_HP,
+      lastDamagedAt: 0,
+      state: 'walk',
+      speed: randomRange(GAME_CONSTANTS.NPC_MIN_SPEED, GAME_CONSTANTS.NPC_MAX_SPEED),
+      targetX: pos.x,
+      targetZ: pos.z,
+      stateTimer: initial ? randomRange(0.4, 5.5) : randomRange(2, 6),
+      panicUntil: 0,
+      talkPartnerId: null,
+      chatUntil: 0,
+      respawnAt: 0,
+    };
+
+    this.pickNewBehavior(npc, Date.now(), initial);
+    this.npcs.set(id, npc);
+    return npc;
+  }
+
+  public damageNpc(
+    id: string,
+    damage: number,
+    now: number,
+    fleeFromX?: number,
+    fleeFromZ?: number
+  ): { npc: NpcCrab; killed: boolean } | null {
+    const npc = this.npcs.get(id);
+    if (!npc || npc.state === 'dead') return null;
+
+    npc.hp = Math.max(0, npc.hp - damage);
+    npc.lastDamagedAt = now;
+
+    if (npc.hp <= 0) {
+      this.killNpcInternal(npc, now);
+      return { npc, killed: true };
+    }
+
+    // Injured NPC panics and scuttles away from the attacker!
+    if (npc.talkPartnerId) {
+      const partner = this.npcs.get(npc.talkPartnerId);
+      if (partner && partner.talkPartnerId === npc.id) {
+        partner.talkPartnerId = null;
+        partner.state = 'walk';
+        partner.stateTimer = 1.5;
+      }
+      npc.talkPartnerId = null;
+    }
+
+    const fleeAngle =
+      fleeFromX !== undefined && fleeFromZ !== undefined
+        ? Math.atan2(npc.z - fleeFromZ, npc.x - fleeFromX) + randomRange(-0.4, 0.4)
+        : Math.random() * Math.PI * 2;
+    npc.targetX = npc.x + Math.cos(fleeAngle) * 14;
+    npc.targetZ = npc.z + Math.sin(fleeAngle) * 14;
+    npc.state = 'walk';
+    npc.speed = GAME_CONSTANTS.NPC_MAX_SPEED * 1.45;
+    npc.stateTimer = 2.6;
+    return { npc, killed: false };
+  }
+
+  public killNpc(id: string, now: number): NpcCrab | null {
+    const npc = this.npcs.get(id);
+    if (!npc || npc.state === 'dead') return null;
+    npc.hp = 0;
+    this.killNpcInternal(npc, now);
+    return npc;
+  }
+
+  private killNpcInternal(npc: NpcCrab, now: number): void {
+    if (npc.talkPartnerId) {
+      const partner = this.npcs.get(npc.talkPartnerId);
+      if (partner && partner.talkPartnerId === npc.id) {
+        partner.talkPartnerId = null;
+        partner.state = 'walk';
+        partner.stateTimer = 1.5;
+      }
+      npc.talkPartnerId = null;
+    }
+
+    npc.state = 'dead';
+    npc.chatText = undefined;
+    npc.respawnAt = now + GAME_CONSTANTS.NPC_RESPAWN_DELAY_MS;
+  }
+
+  /**
+   * Triggers a 3-second chaotic crowd panic among all nearby NPC crabs when a gunshot rings out!
+   */
+  public triggerPanicNear(originX: number, originZ: number, radius: number, now: number): void {
+    const rSq = radius * radius;
+    for (const npc of this.npcs.values()) {
+      if (npc.state === 'dead') continue;
+      const dx = npc.x - originX;
+      const dz = npc.z - originZ;
+      if (dx * dx + dz * dz > rSq) continue;
+
+      if (npc.talkPartnerId) {
+        const partner = this.npcs.get(npc.talkPartnerId);
+        if (partner && partner.talkPartnerId === npc.id) {
+          partner.talkPartnerId = null;
+        }
+        npc.talkPartnerId = null;
+      }
+
+      npc.state = 'panic';
+      npc.panicUntil = now + GAME_CONSTANTS.PANIC_DURATION_MS;
+      npc.speed = GAME_CONSTANTS.NPC_PANIC_SPEED * randomRange(0.85, 1.2);
+
+      // Wildly random scatter direction (partial bias away from shot + chaotic spread)
+      const awayAngle = Math.atan2(dz, dx);
+      const scatterAngle = Math.random() < 0.45 ? awayAngle + randomRange(-1.2, 1.2) : Math.random() * Math.PI * 2;
+      const runDist = randomRange(10, 22);
+      npc.targetX = npc.x + Math.cos(scatterAngle) * runDist;
+      npc.targetZ = npc.z + Math.sin(scatterAngle) * runDist;
+      npc.stateTimer = randomRange(0.4, 0.85); // zig-zag frantically every ~0.6s!
+
+      // ~28% of panicked crabs shout in terror so it feels chaotic without flooding the screen
+      if (Math.random() < 0.28) {
+        npc.chatText = CRAB_PANIC_LINES[Math.floor(Math.random() * CRAB_PANIC_LINES.length)];
+        npc.chatUntil = now + 2200;
+      }
+    }
+  }
+
+  public getRandomAliveNpc(): NpcCrab | null {
+    const alive: NpcCrab[] = [];
+    for (const npc of this.npcs.values()) {
+      if (npc.state !== 'dead' && getTerrainHeight(npc.x, npc.z) > 0.2) {
+        alive.push(npc);
+      }
+    }
+    if (alive.length === 0) return null;
+    return alive[Math.floor(Math.random() * alive.length)];
+  }
+
+  public update(dt: number, now: number): void {
+    const npcList = Array.from(this.npcs.values());
+
+    for (const npc of npcList) {
+      if (npc.chatText && now > npc.chatUntil) {
+        npc.chatText = undefined;
+      }
+
+      if (npc.state === 'dead') {
+        if (now >= npc.respawnAt) {
+          const pos = findSafeBeachSpawn();
+          npc.x = pos.x;
+          npc.y = pos.y;
+          npc.z = pos.z;
+          npc.hp = GAME_CONSTANTS.CRAB_MAX_HP;
+          npc.maxHp = GAME_CONSTANTS.CRAB_MAX_HP;
+          npc.scale = randomRange(GAME_CONSTANTS.CRAB_MIN_SCALE, GAME_CONSTANTS.CRAB_MAX_SCALE);
+          npc.rotY = Math.random() * Math.PI * 2;
+          npc.chatText = undefined;
+          npc.talkPartnerId = null;
+          this.pickNewBehavior(npc, now, false);
+        }
+        continue;
+      }
+
+      // Slowly regenerate NPC HP after 18s out of combat so HP bars linger realistically
+      if (npc.hp < npc.maxHp && now - npc.lastDamagedAt > 18000) {
+        npc.hp = Math.min(npc.maxHp, npc.hp + 4 * dt);
+      }
+
+      npc.stateTimer -= dt;
+
+      if (npc.state === 'panic') {
+        if (now >= npc.panicUntil) {
+          this.pickNewBehavior(npc, now, false);
+          continue;
+        }
+
+        const dx = npc.targetX - npc.x;
+        const dz = npc.targetZ - npc.z;
+        const dist = Math.hypot(dx, dz);
+
+        // Frequently dart in fresh chaotic random directions for realistic crowd pandemonium!
+        if (dist < 1.2 || npc.stateTimer <= 0) {
+          const randAngle = Math.random() * Math.PI * 2;
+          const runDist = randomRange(8, 20);
+          npc.targetX = npc.x + Math.cos(randAngle) * runDist;
+          npc.targetZ = npc.z + Math.sin(randAngle) * runDist;
+          npc.stateTimer = randomRange(0.45, 0.95);
+        } else {
+          const desiredYaw = Math.atan2(dx, dz);
+          npc.rotY = lerpAngle(npc.rotY, desiredYaw, Math.min(1, dt * 13));
+          const moveStep = npc.speed * dt;
+          const nextX = npc.x + (dx / dist) * moveStep;
+          const nextZ = npc.z + (dz / dist) * moveStep;
+          const resolved = resolveWorldBoundsAndCollisions(
+            nextX,
+            nextZ,
+            GAME_CONSTANTS.CRAB_BASE_RADIUS * npc.scale
+          );
+          npc.x = resolved.x;
+          npc.z = resolved.z;
+          npc.y = getTerrainHeight(npc.x, npc.z);
+        }
+      } else if (npc.state === 'walk' || npc.state === 'wade') {
+        const dx = npc.targetX - npc.x;
+        const dz = npc.targetZ - npc.z;
+        const dist = Math.hypot(dx, dz);
+
+        if (dist < 0.7 || npc.stateTimer <= 0) {
+          if (npc.state === 'wade' && getTerrainHeight(npc.x, npc.z) < 0.15) {
+            npc.state = 'idle';
+            npc.stateTimer = randomRange(2.5, 5.5);
+          } else {
+            this.pickNewBehavior(npc, now, false);
+          }
+        } else {
+          const desiredYaw = Math.atan2(dx, dz);
+          npc.rotY = lerpAngle(npc.rotY, desiredYaw, Math.min(1, dt * 6));
+          const moveStep = npc.speed * dt;
+          const nextX = npc.x + (dx / dist) * moveStep;
+          const nextZ = npc.z + (dz / dist) * moveStep;
+          const resolved = resolveWorldBoundsAndCollisions(
+            nextX,
+            nextZ,
+            GAME_CONSTANTS.CRAB_BASE_RADIUS * npc.scale
+          );
+          npc.x = resolved.x;
+          npc.z = resolved.z;
+          npc.y = getTerrainHeight(npc.x, npc.z);
+
+          if (npc.state === 'walk' && Math.random() < dt * 0.25) {
+            this.tryStartConversation(npc, npcList, now);
+          }
+        }
+      } else if (npc.state === 'talk') {
+        const partner = npc.talkPartnerId ? this.npcs.get(npc.talkPartnerId) : null;
+        if (partner && partner.state === 'talk') {
+          const desiredYaw = Math.atan2(partner.x - npc.x, partner.z - npc.z);
+          npc.rotY = lerpAngle(npc.rotY, desiredYaw, Math.min(1, dt * 7));
+        }
+        if (npc.stateTimer <= 0) {
+          npc.talkPartnerId = null;
+          this.pickNewBehavior(npc, now, false);
+        }
+      } else if (npc.state === 'dig' || npc.state === 'idle') {
+        npc.y = getTerrainHeight(npc.x, npc.z);
+        if (npc.stateTimer <= 0) {
+          this.pickNewBehavior(npc, now, false);
+        }
+      }
+    }
+  }
+
+  private tryStartConversation(npc: NpcCrab, allNpcs: NpcCrab[], now: number): void {
+    for (const other of allNpcs) {
+      if (other.id === npc.id) continue;
+      if (other.state !== 'walk' && other.state !== 'idle') continue;
+      const d = Math.hypot(other.x - npc.x, other.z - npc.z);
+      if (d > 1.3 && d < 3.6) {
+        const duration = randomRange(3.2, 5.4);
+        npc.state = 'talk';
+        npc.stateTimer = duration;
+        npc.talkPartnerId = other.id;
+        npc.chatText = pickCrabLine();
+        npc.chatUntil = now + GAME_CONSTANTS.CHAT_BUBBLE_DURATION_MS;
+
+        other.state = 'talk';
+        other.stateTimer = duration;
+        other.talkPartnerId = npc.id;
+        other.chatText = pickCrabLine();
+        other.chatUntil = now + GAME_CONSTANTS.CHAT_BUBBLE_DURATION_MS + 600;
+        return;
+      }
+    }
+  }
+
+  private pickNewBehavior(npc: NpcCrab, now: number, initial: boolean): void {
+    const roll = Math.random();
+    const curHeight = getTerrainHeight(npc.x, npc.z);
+
+    if (curHeight < 0.1 && roll < 0.72) {
+      const angleToCenter = Math.atan2(-npc.z, -npc.x) + randomRange(-0.8, 0.8);
+      const dist = randomRange(10, 28);
+      npc.targetX = npc.x + Math.cos(angleToCenter) * dist;
+      npc.targetZ = npc.z + Math.sin(angleToCenter) * dist;
+      npc.state = 'walk';
+      npc.speed = randomRange(GAME_CONSTANTS.NPC_MIN_SPEED, GAME_CONSTANTS.NPC_MAX_SPEED);
+      npc.stateTimer = randomRange(3.5, 7.5);
+      return;
+    }
+
+    if (roll < 0.52) {
+      const angle = Math.random() * Math.PI * 2;
+      const step = randomRange(6, 24);
+      let tx = npc.x + Math.cos(angle) * step;
+      let tz = npc.z + Math.sin(angle) * step;
+      if (getTerrainHeight(tx, tz) < 0.2) {
+        const safe = findSafeBeachSpawn();
+        tx = safe.x;
+        tz = safe.z;
+      }
+      npc.targetX = tx;
+      npc.targetZ = tz;
+      npc.state = 'walk';
+      npc.speed = randomRange(GAME_CONSTANTS.NPC_MIN_SPEED, GAME_CONSTANTS.NPC_MAX_SPEED);
+      npc.stateTimer = randomRange(3.0, 7.5);
+    } else if (roll < 0.7) {
+      npc.state = 'dig';
+      npc.stateTimer = randomRange(2.8, 5.8);
+    } else if (roll < 0.85) {
+      const angle = Math.atan2(npc.z, npc.x) + randomRange(-0.55, 0.55);
+      const coastR = getIslandCoastRadius(angle);
+      const shoreDist = coastR * randomRange(0.98, 1.07);
+      npc.targetX = Math.cos(angle) * shoreDist;
+      npc.targetZ = Math.sin(angle) * shoreDist;
+      npc.state = 'wade';
+      npc.speed = randomRange(GAME_CONSTANTS.NPC_MIN_SPEED, GAME_CONSTANTS.NPC_MAX_SPEED);
+      npc.stateTimer = randomRange(5.0, 10.0);
+    } else {
+      npc.state = 'idle';
+      npc.stateTimer = randomRange(1.8, 4.2);
+      if (!initial && Math.random() < 0.35) {
+        npc.chatText = pickCrabLine();
+        npc.chatUntil = now + GAME_CONSTANTS.CHAT_BUBBLE_DURATION_MS;
+      }
+    }
+  }
+
+  public getSnapshots(): CrabSnapshot[] {
+    const out: CrabSnapshot[] = [];
+    for (const npc of this.npcs.values()) {
+      if (npc.state === 'dead') continue;
+      out.push({
+        id: npc.id,
+        x: round2(npc.x),
+        y: round2(npc.y),
+        z: round2(npc.z),
+        rotY: round2(npc.rotY),
+        scale: round2(npc.scale),
+        hp: Math.round(npc.hp),
+        maxHp: npc.maxHp,
+        state: npc.state,
+        weapon: 'hidden',
+        buryProgress: 0,
+        chatText: npc.chatText,
+      });
+    }
+    return out;
+  }
+}
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let diff = b - a;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return a + diff * t;
+}
