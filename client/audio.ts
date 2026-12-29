@@ -16,6 +16,7 @@ export class SoundManager {
       this.ctx = new AudioCtx();
       this.createNoiseBuffer();
       this.startAmbientOcean();
+      this.warmUpShotGraph();
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -73,6 +74,32 @@ export class SoundManager {
     gain.connect(this.ctx.destination);
     src.start();
     lfo.start();
+  }
+
+  /**
+   * First-shot lag fix (client audio): run one silent pass through the
+   * oscillator + noise + filter graph shapes a gunshot uses, so the
+   * first real shot does not pay WebAudio node/graph setup cold.
+   */
+  private warmUpShotGraph(): void {
+    if (!this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const silent = this.ctx.createGain();
+    silent.gain.value = 0;
+    silent.connect(this.ctx.destination);
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.connect(silent);
+    osc.start(now);
+    osc.stop(now + 0.02);
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    noise.connect(filter);
+    filter.connect(silent);
+    noise.start(now);
+    noise.stop(now + 0.02);
   }
 
   public playPistolShot(volume = 1): void {

@@ -170,6 +170,9 @@ export class BattleCrabsEngine {
   // Camera orbit angles
   private camYaw = 0.6;
   private camPitch = 0.36;
+  // Death cam blend 0..1: while dead the view smoothly tilts up to the
+  // sky from ground level (corpse gaze) and stays there until respawn.
+  private deathCamT = 0;
   private orbitAngle = 0.4;
 
   // Timers
@@ -1841,8 +1844,20 @@ export class BattleCrabsEngine {
     const dizzyYaw = dizzyIntensity * Math.sin(timeSec * 2.3) * 0.045;
     const dizzyPitch = dizzyIntensity * Math.cos(timeSec * 2.9) * 0.025;
 
+    // Death cam: ease toward sky-gazing while dead, back on respawn.
+    // Mouse look is ignored for pitch during death (camPitch itself is
+    // untouched, so respawn restores the player's own view direction).
+    const dead = !!this.selfState && !this.selfState.alive;
+    const deathTarget = dead ? 1 : 0;
+    const deathRate = dead ? 1.1 : 3.2; // slow tilt up, snappy return
+    this.deathCamT += (deathTarget - this.deathCamT) * Math.min(1, dt * deathRate);
+    if (Math.abs(deathTarget - this.deathCamT) < 0.001) this.deathCamT = deathTarget;
+    const deathEase = this.deathCamT * this.deathCamT * (3 - 2 * this.deathCamT);
+
     const effectiveYaw = this.camYaw + this.recoilYaw + dizzyYaw + concYaw;
-    const effectivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch + concPitch, -1.26, 1.26);
+    const alivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch + concPitch, -1.26, 1.26);
+    // -1.08 rad pitch = looking up into the sky (see lookDirY below).
+    const effectivePitch = alivePitch + (-1.08 - alivePitch) * deathEase;
 
     // True 3D spherical look vector so you can smoothly aim all the way up into the sky or down at the sand!
     const cosPitch = Math.cos(effectivePitch);
@@ -1855,7 +1870,7 @@ export class BattleCrabsEngine {
     const shoulderOffset = 1.05 * this.aimFactor;
 
     const baseDist = this.crouchCover ? 7.0 : 8.2;
-    let dist = baseDist - this.aimFactor * 3.3;
+    let dist = (baseDist - this.aimFactor * 3.3) * (1 - deathEase * 0.45);
     // When looking steep upward into the sky, pull camera slightly closer to keep sand clearance crisp
     if (effectivePitch < -0.15) {
       const skyT = Math.min(1, (-effectivePitch - 0.15) / 1.05);
@@ -1863,7 +1878,8 @@ export class BattleCrabsEngine {
     }
 
     const pivotX = this.px + rightX * shoulderOffset;
-    const pivotY = this.py + (this.crouchCover ? 0.8 : 1.25) * this.playerScale;
+    const pivotY =
+      this.py + ((this.crouchCover ? 0.8 : 1.25) * (1 - deathEase) + 0.35 * deathEase) * this.playerScale;
     const pivotZ = this.pz + rightZ * shoulderOffset;
 
     const shakeX = (Math.random() - 0.5) * this.camShake;

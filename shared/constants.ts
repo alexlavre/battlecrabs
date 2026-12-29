@@ -132,7 +132,7 @@ export const GAME_CONSTANTS = {
   KNIFE_ARC_DOT: 0.22,
   KNIFE_SHOW_MS: 380,
 
-  RESPAWN_DELAY_MS: 15000, // long death: YOU DIED sequence, then spectate-dim countdown
+  RESPAWN_DELAY_MS: 8000, // YOU DIED sequence, then sky-gazing spectate countdown
   NPC_RESPAWN_DELAY_MS: 5500,
 
   PLAYER_KILL_POINTS: 5,
@@ -142,10 +142,11 @@ export const GAME_CONSTANTS = {
 
   // ---- Arcade mega-pass -------------------------------------------------
   // Throwables. [G] smoke bomb, [H] coconut bomb (grenade).
-  // Smoke bombs: exactly 1 on spawn/respawn (respawn tops up to 1, never
-  // stacks above it); more only from ammo treasure boxes (+1 each).
-  SMOKE_BOMB_START: 1,
-  SMOKE_BOMB_MAX: 3, // max carry, reachable only via treasure boxes
+  // Smoke bombs: 0 on spawn/respawn; must be picked up from ammo
+  // treasure boxes (+1 each) and at most 1 can be carried. The Smoke
+  // Party daily mutator is the exception: unlimited while it lasts.
+  SMOKE_BOMB_START: 0,
+  SMOKE_BOMB_MAX: 1, // max carry, reachable only via treasure boxes
   SMOKE_CLOUD_RADIUS: 6.5,
   SMOKE_CLOUD_MS: 7500,
   THROW_COOLDOWN_MS: 800,
@@ -179,7 +180,7 @@ export const GAME_CONSTANTS = {
 
   // Killstreaks: kills chained within the window; bonus points on player
   // kills only (NPC kills chain the streak but pay no bonus).
-  STREAK_WINDOW_MS: 12000, // chain window; PAUSED while dead (15s respawn) and restored on respawn
+  STREAK_WINDOW_MS: 12000, // chain window; PAUSED while dead (8s respawn) and restored on respawn
   STREAK_BONUS_CAP: 5,
 
   // Wanted level: witnessed player kills add stars (cap 5). Heat decays

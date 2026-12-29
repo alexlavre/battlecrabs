@@ -205,12 +205,13 @@ const engine = new BattleCrabsEngine(container, {
     );
   },
   onDamageFlash: () => {
+    if (youDiedVisible) return;
     damageFlash.classList.add('active');
     if (flashTimeout !== null) clearTimeout(flashTimeout);
     flashTimeout = window.setTimeout(() => damageFlash.classList.remove('active'), 90);
   },
   onSeagullThreat: (active, angleRad, isBurrowed) => {
-    seagullThreat.classList.toggle('hidden', !active);
+    seagullThreat.classList.toggle('hidden', !active || youDiedVisible);
     if (!active) return;
 
     // Project directional unit vector onto viewport rectangle border with a clean 28px margin
@@ -364,7 +365,10 @@ function renderHud(data: HudUpdateData): void {
   streakChip.classList.toggle('hidden', self.streak < 2);
   if (self.streak >= 2) streakChip.textContent = `🔥 ${self.streak} STREAK`;
 
-  // Souls-style YOU DIED screen while dead; fades out on respawn
+  // Souls-style YOU DIED screen while dead; fades out on respawn.
+  // Clean GUI: body.dead hides every HUD element except the death
+  // text (see style.css); restored the moment we respawn.
+  document.body.classList.toggle('dead', !self.alive);
   if (!self.alive) {
     if (!youDiedVisible) {
       youDiedVisible = true;
@@ -608,6 +612,7 @@ function renderHud(data: HudUpdateData): void {
 }
 
 function pushFeedEvent(text: string, highlight: 'player' | 'npc' | 'info'): void {
+  if (youDiedVisible) return; // clean death screen: no feed over YOU DIED
   const item = document.createElement('div');
   item.className = `feed-item ${highlight}`;
   item.textContent = text;
@@ -624,6 +629,7 @@ function pushFeedEvent(text: string, highlight: 'player' | 'npc' | 'info'): void
 
 function showBigBanner(title: string, subtitle: string, kind: 'victory' | 'danger' | 'stealth'): void {
   if (title === 'SHELL SHATTERED!') return; // YOU DIED overlay covers this
+  if (youDiedVisible) return; // clean death screen: banners wait for respawn
   bigBannerTitle.textContent = title;
   bigBannerSub.textContent = subtitle;
   bigBanner.className = `big-banner ${kind}`;

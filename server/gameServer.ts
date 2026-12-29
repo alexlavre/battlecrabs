@@ -92,7 +92,7 @@ interface PlayerEntity {
   lastTauntAt: number;
   streak: number;
   streakExpiresAt: number;
-  streakPausedRemainingMs: number; // chain window paused while dead (15s respawn)
+  streakPausedRemainingMs: number; // chain window paused while dead (8s respawn)
   rollStartedAt: number; // server-observed dodge-roll start (seagull timing)
   lastAcceptedRollAt: number; // anti-spam: accepted roll starts are cooldown-spaced
   headshotStreak: number;
@@ -322,7 +322,74 @@ export class GameServer {
     this.initAmmoBoxes();
     this.spawnShotgunPickup();
     this.spawnCoconutPickup();
+    this.warmUpShotPaths();
     this.startLoop();
+  }
+
+  /**
+   * First-shot lag fix (server side): the first real shot used to pay
+   * V8 JIT compilation for castProjectileRay's zoneHit closure, the
+   * collider/terrain scans, NPC panic and shot-event serialization
+   * (~3ms measured vs ~0.35ms once warm, worse on a throttled shared
+   * CPU). Run the same code paths here at boot with dummy rays that
+   * hit nothing and panic nobody, so the first player's first shot
+   * runs already-compiled code.
+   */
+  private warmUpShotPaths(): void {
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const dx = Math.sin(a);
+      const dz = Math.cos(a);
+      // Rays from island center and from the beach, level and angled:
+      // exercises collider, terrain, smoke-LOS and hit-zone code.
+      this.castProjectileRay('__warmup__', 0, 3, 0, dx, 0.02, dz, GAME_CONSTANTS.PISTOL_RANGE);
+      this.castProjectileRay('__warmup__', dx * 40, 1.2, dz * 40, -dx, -0.05, -dz, GAME_CONSTANTS.SHOTGUN_RANGE);
+    }
+    // Panic scan with a radius that matches nobody (far off-island).
+    this.npcManager.triggerPanicNear(10000, 10000, GAME_CONSTANTS.PANIC_RADIUS_PISTOL, Date.now());
+    // Full shoot paths with a dummy shooter who is not a real player:
+    // handleShoot / shotgun pellets / damage / kill-award / witness scan.
+    // NPC state touched along the way (panic, damage) is snapshotted and
+    // restored, and dummy events are dropped, so boot state is pristine.
+    const npcSnapshot = Array.from(this.npcManager.npcs.values()).map((n) => ({ n, ...n }));
+    const dummy = {
+      id: '__warmup__', name: 'warmup', joined: true, alive: true,
+      x: 0, y: 3, z: 0, rotY: 0, scale: 1, state: 'idle', weapon: 'hidden',
+      ammo: 999, maxAmmo: 999, clips: 999, reloadStartAt: null, shotgunAmmo: 0,
+      lastShotAt: 0, emoteType: null, buryStartAt: null, lootStartAt: null,
+      smokeStartAt: null, burrowUntil: 0, smokeBuffUntil: 0,
+      score: 0, scoreReachedAt: 0, playerKills: 0, npcKills: 0,
+      streak: 0, streakExpiresAt: 0, headshotStreak: 0, wantedHeat: 0,
+      emptyPistolHideAt: 0,
+    } as unknown as PlayerEntity;
+    const now = Date.now();
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      dummy.lastShotAt = 0;
+      this.handleShoot(dummy, { type: 'shoot', originX: 0, originY: 3, originZ: 0, dirX: Math.sin(a), dirY: 0.4, dirZ: Math.cos(a) }, now);
+    }
+    dummy.shotgunAmmo = 3;
+    for (let i = 0; i < 3; i++) {
+      dummy.lastShotAt = 0;
+      this.handleShoot(dummy, { type: 'shoot', originX: 0, originY: 3, originZ: 0, dirX: 0, dirY: 0.4, dirZ: 1 }, now);
+    }
+    const anyNpc = this.npcManager.npcs.values().next().value;
+    if (anyNpc) {
+      this.applyProjectileDamage(dummy, { type: 'npc', id: anyNpc.id }, 10, 'pistol', 0, 0, 1, now, 'body', false);
+    }
+    for (const snap of npcSnapshot) Object.assign(snap.n, snap);
+    this.pendingEvents.length = 0;
+    this.segmentBlockedBySmoke(0, 0, 10, 10);
+    // Warm JSON shapes for shot/hit/kill events.
+    JSON.stringify({
+      type: 'events',
+      events: [
+        { type: 'shot', shooterId: 'x', weapon: 'pistol', fromX: 0, fromY: 0, fromZ: 0, toX: 1, toY: 1, toZ: 1, hit: true },
+        { type: 'hit', victimId: 'y', victimIsPlayer: true, attackerId: 'x', weapon: 'pistol', damage: 50, hpRemaining: 50, x: 0, y: 0, z: 0, zone: 'body', headshot: false, dirX: 0, dirY: 0, dirZ: 1 },
+        { type: 'kill', victimId: 'y', victimIsPlayer: true, victimScale: 1, killerId: 'x', killerName: 'x', weapon: 'pistol', headshot: false, points: 5, streak: 1, x: 0, y: 0, z: 0, dirX: 0, dirY: 0, dirZ: 1 },
+      ],
+    });
+    this.pendingEvents.length = 0; // dummy rays must not leak events
   }
 
   private initAmmoBoxes(): void {
@@ -841,8 +908,9 @@ export class GameServer {
     player.clips = GAME_CONSTANTS.PISTOL_INITIAL_CLIPS;
     player.reloadStartAt = null;
     player.shotgunAmmo = this.mutator === 'shotgun_island' ? GAME_CONSTANTS.SHOTGUN_AMMO : 0;
-    player.smokeBombs = Math.max(player.smokeBombs, GAME_CONSTANTS.SMOKE_BOMB_START);
-    // Killstreak chain window pauses while dead: with a 15s respawn and a
+    // Smoke bombs never come free: 0 on spawn/respawn, loot boxes to get 1.
+    player.smokeBombs = GAME_CONSTANTS.SMOKE_BOMB_START;
+    // Killstreak chain window pauses while dead: with an 8s respawn and a
     // 12s window, an unpaused timer could never chain after respawning.
     if (player.streakPausedRemainingMs > 0) {
       player.streakExpiresAt = Date.now() + player.streakPausedRemainingMs;
@@ -2100,8 +2168,7 @@ export class GameServer {
       player.streakExpiresAt = 0;
       player.streakPausedRemainingMs = 0;
       player.wantedHeat = 0;
-      player.smokeBombs = Math.max(player.smokeBombs, GAME_CONSTANTS.SMOKE_BOMB_START);
-      this.spawnPlayer(player);
+      this.spawnPlayer(player); // resets smoke bombs to 0 with everything else
     }
     const king = this.kingId ? this.playersById.get(this.kingId) : undefined;
     if (!king || !king.joined) this.kingId = null;

@@ -48,6 +48,7 @@ interface MuzzleFlash {
   light: THREE.PointLight;
   life: number;
   maxLife: number;
+  peak: number;
 }
 
 const puffGeo = new THREE.DodecahedronGeometry(0.24, 0);
@@ -172,11 +173,6 @@ const confettiGeo = new THREE.PlaneGeometry(0.16, 0.26);
 const sparkleMat = new THREE.MeshBasicMaterial({ color: 0xffd94a });
 const coconutChunkMat = createToonMaterial(0x6b4423);
 
-// HDR-boosted emissive colors so muzzle flashes, sparks & tracers bloom through post-processing
-flashMat.color.multiplyScalar(4.5);
-sparkMat.color.multiplyScalar(3.2);
-tracerMat.color.multiplyScalar(3.0);
-
 export class ParticleSystem {
   private readonly group = new THREE.Group();
   private particles: Particle[] = [];
@@ -207,8 +203,39 @@ export class ParticleSystem {
   private flashes: MuzzleFlash[] = [];
   private ripples: GroundDecal[] = [];
 
+  // Muzzle/explosion flash lights are pooled and PERMANENTLY in the
+  // scene (intensity 0 when idle). Adding/removing a PointLight changes
+  // the scene's light count, which forces Three.js to recompile every
+  // lit material — that was the visible first-shot hitch. Reusing a
+  // fixed pool keeps NUM_POINT_LIGHTS constant forever.
+  private readonly flashPool: THREE.PointLight[] = [];
+
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
+    for (let i = 0; i < 4; i++) {
+      const light = new THREE.PointLight(0xffbe42, 0, 11);
+      light.position.set(0, -50, 0);
+      this.group.add(light);
+      this.flashPool.push(light);
+    }
+  }
+
+  private spawnFlash(
+    color: number, peak: number, distance: number,
+    x: number, y: number, z: number, maxLife: number
+  ): void {
+    // Reuse an idle pooled light; if all are flashing, steal the oldest.
+    let light = this.flashPool.find((l) => !this.flashes.some((f) => f.light === l));
+    if (!light) {
+      const oldest = this.flashes.shift();
+      if (!oldest) return;
+      light = oldest.light;
+    }
+    light.color.setHex(color);
+    light.distance = distance;
+    light.intensity = peak;
+    light.position.set(x, y, z);
+    this.flashes.push({ light, life: 0, maxLife, peak });
   }
 
   public spawnSandPuff(x: number, y: number, z: number, count = 4, power = 1): void {
@@ -317,11 +344,8 @@ export class ParticleSystem {
     const end = new THREE.Vector3(tx, ty, tz);
     const dir = end.clone().sub(start).normalize();
 
-    // Dynamic golden flintlock muzzle flash light!
-    const light = new THREE.PointLight(0xffbe42, 7.5, 11);
-    light.position.set(fx, fy + 0.2, fz);
-    this.group.add(light);
-    this.flashes.push({ light, life: 0, maxLife: 0.095 });
+    // Dynamic golden flintlock muzzle flash light (pooled, see above)!
+    this.spawnFlash(0xffbe42, 7.5, 11, fx, fy + 0.2, fz, 0.095);
 
     // Punchy black-powder smoke plume + sparks spraying forward from barrel
     for (let i = 0; i < 11; i++) {
@@ -387,11 +411,8 @@ export class ParticleSystem {
   ): void {
     const start = new THREE.Vector3(fx, fy, fz);
 
-    // Big bright muzzle flash illumination
-    const light = new THREE.PointLight(0xff9b35, 11.5, 16);
-    light.position.set(fx, fy + 0.25, fz);
-    this.group.add(light);
-    this.flashes.push({ light, life: 0, maxLife: 0.13 });
+    // Big bright muzzle flash illumination (pooled)
+    this.spawnFlash(0xff9b35, 11.5, 16, fx, fy + 0.25, fz, 0.13);
 
     // Heavy wide plume of smoke & fiery sparks
     const mainEnd = pellets[0]
@@ -800,10 +821,7 @@ export class ParticleSystem {
 
   /** Coconut bomb explosion: fireball, chunks, sand, shockwave ring, flash. */
   public spawnExplosion(x: number, y: number, z: number, radius: number): void {
-    const light = new THREE.PointLight(0xff8c3a, 26, radius * 4);
-    light.position.set(x, y + 1.2, z);
-    this.group.add(light);
-    this.flashes.push({ light, life: 0, maxLife: 0.32 });
+    this.spawnFlash(0xff8c3a, 26, radius * 4, x, y + 1.2, z, 0.32);
 
     // Shockwave ring racing across the sand.
     const ring = new THREE.Mesh(
@@ -894,10 +912,13 @@ export class ParticleSystem {
       const f = this.flashes[i];
       f.life += dt;
       if (f.life >= f.maxLife) {
-        this.group.remove(f.light);
+        // Return to the pool: intensity 0, parked under the island.
+        // Never removed from the scene (light-count recompile hitch).
+        f.light.intensity = 0;
+        f.light.position.set(0, -50, 0);
         this.flashes.splice(i, 1);
       } else {
-        f.light.intensity = 7.5 * (1 - f.life / f.maxLife);
+        f.light.intensity = f.peak * (1 - f.life / f.maxLife);
       }
     }
 

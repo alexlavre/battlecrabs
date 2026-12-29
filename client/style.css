@@ -1082,9 +1082,20 @@ kbd {
   opacity: 0;
 }
 
+/* Clean GUI while dead: everything hides except the YOU DIED text
+   (title, killed-by line, countdown). The camera gazes at the sky. */
+body.dead #hud > *:not(#you-died-overlay),
+body.dead #blood-overlay,
+body.dead #damage-flash,
+body.dead #smoke-overlay,
+body.dead #concussion-overlay,
+body.dead #seagull-threat {
+  display: none !important;
+}
+
 /* World goes blurry black-and-white and fades to black (Souls sequence),
-   holds briefly, then lightens to a dim spectate view for the rest of
-   the 15s respawn so the player can watch the beach. */
+   holds briefly, then lightens to a dim sky-gazing spectate view for
+   the rest of the 8s respawn. */
 .you-died-overlay.animate {
   animation: youDiedBackdrop 5.2s ease-out forwards;
 }
