@@ -26,6 +26,8 @@ export interface WorldEnvironment {
   camera: THREE.PerspectiveCamera;
   update: (time: number, dt: number) => void;
   resize: () => void;
+  /** Fog mutator: dense sea fog + shorter view distance. */
+  setFoggy: (foggy: boolean) => void;
 }
 
 export function createWorldEnvironment(container: HTMLElement): WorldEnvironment {
@@ -455,5 +457,12 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
     renderer.setSize(window.innerWidth, window.innerHeight);
   };
 
-  return { scene, renderer, camera, update, resize };
+  const setFoggy = (foggy: boolean): void => {
+    const fog = scene.fog as THREE.FogExp2;
+    fog.density = foggy ? 0.016 : 0.0028;
+    fog.color.setHex(foggy ? 0xcfd8dc : 0xd8ccb8);
+    camera.far = foggy ? 190 : 620;
+    camera.updateProjectionMatrix();
+  };
+  return { scene, renderer, camera, update, resize, setFoggy };
 }

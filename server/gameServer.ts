@@ -1,5 +1,6 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
+import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, pickCrabLine } from '../shared/constants.js';
+import type { MutatorId } from '../shared/constants.js';
 import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
   AmmoBoxWire,
@@ -11,7 +12,10 @@ import type {
   HitZone,
   LeaderboardEntry,
   LeaderboardWire,
+  ProjectileWire,
+  RosterWire,
   SeagullWire,
+  SmokeCloudWire,
   SelfPlayerState,
   ServerMessage,
   ShotgunPickupSnapshot,
@@ -77,10 +81,27 @@ interface PlayerEntity {
   playerKills: number;
   npcKills: number;
   score: number;
+  scoreReachedAt: number;
+
+  // Arcade mega-pass state
+  shellIdx: number;
+  hatIdx: number;
+  smokeBombs: number;
+  coconuts: number;
+  lastThrowAt: number;
+  lastTauntAt: number;
+  streak: number;
+  streakExpiresAt: number;
+  headshotStreak: number;
+  wantedHeat: number; // float stars; decays over time
+  lastWantedScreamAt: number;
+  waterSince: number | null; // kraken easter egg: continuous time in water
+  krakenCooldownUntil: number;
 
   // Last leaderboard version this client received; leaderboard is only
   // re-sent when it changes (it was ~90B x 20Hz x every client before).
   sentLeaderboardVersion: number;
+  sentRosterVersion: number;
 }
 
 interface PredatorSeagull {
@@ -129,6 +150,36 @@ interface ShotgunPickupEntity {
   z: number;
 }
 
+interface ProjectileEntity {
+  id: string;
+  kind: 'smoke' | 'coconut';
+  ownerId: string;
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  landedAt: number | null;
+}
+
+interface SmokeCloudEntity {
+  id: string;
+  x: number; y: number; z: number;
+  radius: number;
+  until: number;
+}
+
+function envMs(name: string, fallback: number): number {
+  const v = Number(process.env[name]);
+  return Number.isFinite(v) && v > 0 ? v : fallback;
+}
+
+/** Daily mutator: deterministic from the UTC date so everyone agrees. */
+function dailyMutator(): MutatorId {
+  const env = process.env.MUTATOR;
+  if (env && MUTATORS.some((m) => m.id === env)) return env as MutatorId;
+  const d = new Date();
+  const key = d.getUTCFullYear() * 372 + (d.getUTCMonth() + 1) * 31 + d.getUTCDate();
+  return MUTATORS[key % MUTATORS.length].id;
+}
+
 function randomCrabId(): string {
   return 'c_' + Math.random().toString(36).slice(2, 10);
 }
@@ -143,6 +194,11 @@ function randomScale(): number {
 function sanitizeName(raw: string): string {
   const cleaned = raw.replace(/[^\w\s-]/g, '').trim().slice(0, 16);
   return cleaned || 'Crab_' + Math.floor(100 + Math.random() * 900);
+}
+
+function clampIdx(v: unknown, len: number): number {
+  const n = typeof v === 'number' && Number.isFinite(v) ? Math.floor(v) : 0;
+  return Math.max(0, Math.min(len - 1, n));
 }
 
 function round2(n: number): number {
@@ -181,6 +237,24 @@ export class GameServer {
   private pendingEvents: GameEffectEvent[] = [];
   private leaderboardVersion = 0;
   private lastLeaderboardJson = '';
+  private rosterVersion = 0;
+  private lastRosterJson = '';
+  // Arcade mega-pass state
+  private mutator: MutatorId = dailyMutator();
+  private mutatorLocked = !!process.env.MUTATOR;
+  private roundPhase: 'playing' | 'intermission' = 'playing';
+  private roundNumber = 1;
+  private roundEndsAt = Date.now() + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+  private kingId: string | null = null;
+  private projectiles: ProjectileEntity[] = [];
+  private smokeClouds: SmokeCloudEntity[] = [];
+  private coconutPickup: ShotgunPickupEntity | null = null;
+  private nextCoconutSpawnAt = 0;
+  private pendingKraken: { playerId: string; strikeAt: number; x: number; z: number } | null = null;
+  private lastKrakenAt = 0;
+  private goldenNpcId: string | null = null;
+  private goldenUntil = 0;
+  private nextGoldenAt = Date.now() + envMs('GOLDEN_INTERVAL_MS', 90000);
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private lastTickTime = Date.now();
 
@@ -188,6 +262,7 @@ export class GameServer {
     this.npcManager = new NpcManager(GAME_CONSTANTS.NPC_COUNT);
     this.initAmmoBoxes();
     this.spawnShotgunPickup();
+    this.spawnCoconutPickup();
     this.startLoop();
   }
 
@@ -215,6 +290,16 @@ export class GameServer {
     const pos = this.findSpacedItemSpawn() ?? findSafeBeachSpawn();
     this.shotgunPickup = {
       id: 'sg_' + Math.random().toString(36).slice(2, 8),
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+    };
+  }
+
+  private spawnCoconutPickup(): void {
+    const pos = this.findSpacedItemSpawn() ?? findSafeBeachSpawn();
+    this.coconutPickup = {
+      id: 'cn_' + Math.random().toString(36).slice(2, 8),
       x: pos.x,
       y: pos.y,
       z: pos.z,
@@ -306,7 +391,22 @@ export class GameServer {
       playerKills: 0,
       npcKills: 0,
       score: 0,
+      scoreReachedAt: 0,
+      shellIdx: 0,
+      hatIdx: 0,
+      smokeBombs: GAME_CONSTANTS.SMOKE_BOMB_START,
+      coconuts: 0,
+      lastThrowAt: 0,
+      lastTauntAt: 0,
+      streak: 0,
+      streakExpiresAt: 0,
+      headshotStreak: 0,
+      wantedHeat: 0,
+      lastWantedScreamAt: 0,
+      waterSince: null,
+      krakenCooldownUntil: 0,
       sentLeaderboardVersion: -1,
+      sentRosterVersion: -1,
     };
 
     this.clients.set(ws, entity);
@@ -337,8 +437,22 @@ export class GameServer {
   private handleMessage(player: PlayerEntity, msg: ClientMessage, now: number): void {
     switch (msg.type) {
       case 'join': {
+        const wasEmpty = this.getJoinedPlayerCount() === 0;
         player.name = sanitizeName(msg.name);
+        // Cosmetics are client-trusted (localStorage progression); the
+        // server only sanitizes the enums into range.
+        player.shellIdx = clampIdx(msg.shellIdx, SHELL_COLORS.length);
+        player.hatIdx = clampIdx(msg.hatIdx, HATS.length);
+        // ?mutator= testing override: first joiner wins if no env is set.
+        if (!this.mutatorLocked && msg.mutator && MUTATORS.some((m) => m.id === msg.mutator)) {
+          this.mutator = msg.mutator as MutatorId;
+          this.mutatorLocked = true;
+        }
         player.joined = true;
+        if (wasEmpty && this.roundPhase === 'playing') {
+          // Fresh island: restart the round clock for the first player.
+          this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+        }
         this.spawnPlayer(player);
         this.send(player.ws, {
           type: 'welcome',
@@ -518,7 +632,7 @@ export class GameServer {
         }
         player.shotgunAmmo = GAME_CONSTANTS.SHOTGUN_AMMO;
         this.shotgunPickup = null;
-        this.nextShotgunSpawnAt = now + GAME_CONSTANTS.SHOTGUN_RESPAWN_MS;
+        this.nextShotgunSpawnAt = now + (this.mutator === 'shotgun_island' ? 5000 : GAME_CONSTANTS.SHOTGUN_RESPAWN_MS);
         this.pendingEvents.push({
           type: 'shotgun_picked',
           crabId: player.id,
@@ -556,6 +670,39 @@ export class GameServer {
         player.y = getTerrainHeight(player.x, player.z);
         player.state = 'burrowed';
         player.emoteType = null;
+        break;
+      }
+
+      case 'throw': {
+        if (!player.joined || !player.alive) return;
+        this.handleThrow(player, msg.kind, msg.dirX, msg.dirY, msg.dirZ, now);
+        break;
+      }
+
+      case 'pickup_coconut': {
+        if (!player.joined || !player.alive || !this.coconutPickup || this.isChanneling(player) || now < player.burrowUntil) return;
+        if (player.coconuts >= 1) return;
+        const cn = this.coconutPickup;
+        if (Math.hypot(player.x - cn.x, player.z - cn.z) > GAME_CONSTANTS.COCONUT_PICKUP_RANGE + 0.6) return;
+        player.coconuts = 1;
+        this.coconutPickup = null;
+        this.nextCoconutSpawnAt = now + GAME_CONSTANTS.COCONUT_RESPAWN_MS;
+        this.pendingEvents.push({
+          type: 'coconut_picked', crabId: player.id,
+          x: round2(cn.x), y: round2(cn.y), z: round2(cn.z),
+        });
+        break;
+      }
+
+      case 'taunt': {
+        if (!player.joined || !player.alive) return;
+        if (now - player.lastTauntAt < GAME_CONSTANTS.TAUNT_COOLDOWN_MS) return;
+        player.lastTauntAt = now;
+        this.pendingEvents.push({
+          type: 'taunt', crabId: player.id,
+          tauntIdx: clampIdx(msg.tauntIdx, TAUNTS.length),
+          x: round2(player.x), y: round2(player.y), z: round2(player.z),
+        });
         break;
       }
 
@@ -613,7 +760,10 @@ export class GameServer {
     player.maxAmmo = GAME_CONSTANTS.PISTOL_MAG_SIZE;
     player.clips = GAME_CONSTANTS.PISTOL_INITIAL_CLIPS;
     player.reloadStartAt = null;
-    player.shotgunAmmo = 0;
+    player.shotgunAmmo = this.mutator === 'shotgun_island' ? GAME_CONSTANTS.SHOTGUN_AMMO : 0;
+    player.smokeBombs = Math.max(player.smokeBombs, GAME_CONSTANTS.SMOKE_BOMB_START);
+    player.streak = 0;
+    player.headshotStreak = 0;
     player.buryStartAt = null;
     player.lootStartAt = null;
     player.lootBoxId = null;
@@ -629,11 +779,296 @@ export class GameServer {
     player.chatText = undefined;
   }
 
+
+  // ---- Arcade: scoring, streaks, wanted --------------------------------
+
+  private pointsMultiplier(): number {
+    return this.mutator === 'double_points' ? 2 : 1;
+  }
+
+  /**
+   * Central kill awarding: points (mutator-aware), killstreak chain +
+   * announcement, and wanted stars for witnessed player kills.
+   * Any kill chains the streak; bonus points only on player kills.
+   */
+  private awardKill(
+    killer: PlayerEntity,
+    victimIsPlayer: boolean,
+    golden: boolean,
+    headshot: boolean,
+    victimX: number,
+    victimZ: number,
+    now: number
+  ): { points: number; streak: number } {
+    killer.streak = now < killer.streakExpiresAt ? killer.streak + 1 : 1;
+    killer.streakExpiresAt = now + GAME_CONSTANTS.STREAK_WINDOW_MS;
+    killer.headshotStreak = headshot ? killer.headshotStreak + 1 : 0;
+
+    const base = golden
+      ? GAME_CONSTANTS.GOLDEN_KILL_POINTS
+      : victimIsPlayer
+        ? GAME_CONSTANTS.PLAYER_KILL_POINTS
+        : GAME_CONSTANTS.NPC_KILL_POINTS;
+    const bonus = victimIsPlayer
+      ? Math.min(killer.streak - 1, GAME_CONSTANTS.STREAK_BONUS_CAP)
+      : 0;
+    const points = (base + bonus) * this.pointsMultiplier();
+    killer.score += points;
+    killer.scoreReachedAt = now;
+    if (victimIsPlayer) killer.playerKills += 1;
+    else killer.npcKills += 1;
+
+    if (killer.streak >= 2) {
+      this.pendingEvents.push({
+        type: 'streak', crabId: killer.id, killerName: killer.name,
+        streak: killer.streak, headshot,
+      });
+    }
+    if (victimIsPlayer && this.wasWitnessed(killer, victimX, victimZ)) {
+      killer.wantedHeat = Math.min(GAME_CONSTANTS.WANTED_MAX_STARS, killer.wantedHeat + 1);
+    }
+    return { points, streak: killer.streak };
+  }
+
+  /** A kill is witnessed if another player sees it or a crowd of NPCs does. */
+  private wasWitnessed(killer: PlayerEntity, victimX: number, victimZ: number): boolean {
+    for (const other of this.playersById.values()) {
+      if (!other.joined || !other.alive || other.id === killer.id) continue;
+      const d = Math.hypot(other.x - victimX, other.z - victimZ);
+      if (d <= GAME_CONSTANTS.WANTED_WITNESS_PLAYER_RADIUS &&
+          !this.segmentBlockedBySmoke(other.x, other.z, victimX, victimZ)) {
+        return true;
+      }
+    }
+    let npcWitnesses = 0;
+    for (const npc of this.npcManager.npcs.values()) {
+      if (npc.state === 'dead' || npc.golden) continue;
+      const dx = npc.x - victimX;
+      const dz = npc.z - victimZ;
+      if (dx * dx + dz * dz <= GAME_CONSTANTS.WANTED_WITNESS_NPC_RADIUS ** 2) {
+        npcWitnesses++;
+        if (npcWitnesses >= GAME_CONSTANTS.WANTED_WITNESS_NPC_COUNT) return true;
+      }
+    }
+    return false;
+  }
+
+  private segmentBlockedBySmoke(x1: number, z1: number, x2: number, z2: number): boolean {
+    for (const cloud of this.smokeClouds) {
+      const dx = x2 - x1;
+      const dz = z2 - z1;
+      const lenSq = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((cloud.x - x1) * dx + (cloud.z - z1) * dz) / lenSq));
+      const px = x1 + dx * t - cloud.x;
+      const pz = z1 + dz * t - cloud.z;
+      if (px * px + pz * pz < (cloud.radius * 0.85) ** 2) return true;
+    }
+    return false;
+  }
+
+  // ---- Arcade: throwables ----------------------------------------------
+
+  private handleThrow(
+    player: PlayerEntity,
+    kind: 'smoke' | 'coconut',
+    rawDx: number, rawDy: number, rawDz: number,
+    now: number
+  ): void {
+    if (this.roundPhase !== 'playing') return;
+    if (this.isChanneling(player) || now < player.burrowUntil) return;
+    if (now - player.lastThrowAt < GAME_CONSTANTS.THROW_COOLDOWN_MS) return;
+    if (kind === 'smoke') {
+      if (this.mutator !== 'smoke_party' && player.smokeBombs <= 0) return;
+      if (this.mutator !== 'smoke_party') player.smokeBombs -= 1;
+    } else {
+      if (player.coconuts <= 0) return;
+      player.coconuts -= 1;
+    }
+    const len = Math.hypot(rawDx, rawDy, rawDz);
+    if (len < 0.001) return;
+    player.lastThrowAt = now;
+    player.emoteType = null;
+    const dx = rawDx / len;
+    const dy = rawDy / len;
+    const dz = rawDz / len;
+    player.rotY = Math.atan2(dx, dz);
+    this.projectiles.push({
+      id: 'pr_' + Math.random().toString(36).slice(2, 8),
+      kind,
+      ownerId: player.id,
+      x: player.x + dx * 0.8,
+      y: player.y + 1.1 * player.scale,
+      z: player.z + dz * 0.8,
+      vx: dx * GAME_CONSTANTS.THROW_SPEED,
+      vy: dy * GAME_CONSTANTS.THROW_SPEED + GAME_CONSTANTS.THROW_UP_BOOST,
+      vz: dz * GAME_CONSTANTS.THROW_SPEED,
+      landedAt: null,
+    });
+    this.pendingEvents.push({
+      type: 'throw', crabId: player.id, kind,
+      x: round2(player.x), y: round2(player.y), z: round2(player.z),
+    });
+  }
+
+  private updateProjectiles(dt: number, now: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      if (pr.landedAt === null) {
+        pr.vy -= GAME_CONSTANTS.GRAVITY * 0.82 * dt;
+        pr.x += pr.vx * dt;
+        pr.y += pr.vy * dt;
+        pr.z += pr.vz * dt;
+        // Direct crab impact detonates a coconut immediately.
+        if (pr.kind === 'coconut' && this.projectileHitsCrab(pr)) {
+          this.projectiles.splice(i, 1);
+          this.explodeCoconut(pr, now);
+          continue;
+        }
+        const groundY = getTerrainHeight(pr.x, pr.z);
+        if (pr.y <= groundY + 0.28) {
+          pr.y = groundY + 0.28;
+          pr.landedAt = now;
+          if (pr.kind === 'smoke') {
+            this.projectiles.splice(i, 1);
+            this.spawnSmokeCloud(pr.x, pr.y, pr.z, now);
+            continue;
+          }
+        }
+      } else if (pr.kind === 'coconut' && now - pr.landedAt >= GAME_CONSTANTS.COCONUT_FUSE_MS) {
+        this.projectiles.splice(i, 1);
+        this.explodeCoconut(pr, now);
+      }
+    }
+    this.smokeClouds = this.smokeClouds.filter((c) => now < c.until);
+  }
+
+  private projectileHitsCrab(pr: ProjectileEntity): boolean {
+    for (const other of this.playersById.values()) {
+      if (!other.joined || !other.alive || other.id === pr.ownerId) continue;
+      if (Math.hypot(other.x - pr.x, other.z - pr.z) < 1.15 &&
+          Math.abs(other.y + 0.6 - pr.y) < 1.2) return true;
+    }
+    for (const npc of this.npcManager.npcs.values()) {
+      if (npc.state === 'dead') continue;
+      if (Math.hypot(npc.x - pr.x, npc.z - pr.z) < 1.1 &&
+          Math.abs(npc.y + 0.6 - pr.y) < 1.2) return true;
+    }
+    return false;
+  }
+
+  private spawnSmokeCloud(x: number, y: number, z: number, now: number): void {
+    this.smokeClouds.push({
+      id: 'sc_' + Math.random().toString(36).slice(2, 8),
+      x, y, z,
+      radius: GAME_CONSTANTS.SMOKE_CLOUD_RADIUS,
+      until: now + GAME_CONSTANTS.SMOKE_CLOUD_MS,
+    });
+    // NPCs inside the cloud panic and scatter.
+    this.npcManager.triggerPanicNear(x, z, GAME_CONSTANTS.SMOKE_CLOUD_RADIUS, now);
+    this.pendingEvents.push({
+      type: 'smoke_cloud', x: round2(x), y: round2(y), z: round2(z),
+      radius: GAME_CONSTANTS.SMOKE_CLOUD_RADIUS,
+    });
+  }
+
+  private explodeCoconut(pr: ProjectileEntity, now: number): void {
+    const owner = this.playersById.get(pr.ownerId);
+    const radius = GAME_CONSTANTS.COCONUT_RADIUS;
+    this.npcManager.triggerStampede(pr.x, pr.z, radius + 9, now);
+    this.pendingEvents.push({
+      type: 'explosion', x: round2(pr.x), y: round2(pr.y), z: round2(pr.z),
+      radius, knockDirX: 0, knockDirZ: 0, knockPower: 0,
+    });
+
+    const falloffDamage = (dist: number): number => {
+      const t = Math.max(0, 1 - dist / radius);
+      return Math.round(
+        GAME_CONSTANTS.COCONUT_MIN_DAMAGE +
+          (GAME_CONSTANTS.COCONUT_MAX_DAMAGE - GAME_CONSTANTS.COCONUT_MIN_DAMAGE) * t * t
+      );
+    };
+
+    // Players (self-damage included; burrowed crabs are safe underground,
+    // dodge-roll halves the blast).
+    for (const victim of Array.from(this.playersById.values())) {
+      if (!victim.joined || !victim.alive || now < victim.burrowUntil) continue;
+      const dx = victim.x - pr.x;
+      const dz = victim.z - pr.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > radius) continue;
+      let dmg = falloffDamage(dist);
+      if (victim.state === 'roll') dmg = Math.round(dmg / 2);
+      const inv = dist > 0.01 ? 1 / dist : 0;
+      const isSelf = owner !== undefined && victim.id === owner.id;
+      this.damagePlayer(
+        victim, dmg, pr.ownerId, owner?.name ?? 'Coconut', 'coconut',
+        dx * inv, 0.55, dz * inv, now,
+        isSelf ? undefined : owner
+      );
+      if (isSelf && victim.hp <= 0) {
+        // Suicide by coconut: no points, streak reset handled in damagePlayer.
+      }
+    }
+
+    // NPCs + golden crab.
+    for (const npc of Array.from(this.npcManager.npcs.values())) {
+      if (npc.state === 'dead') continue;
+      const dx = npc.x - pr.x;
+      const dz = npc.z - pr.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > radius) continue;
+      const dmg = falloffDamage(dist);
+      const res = this.npcManager.damageNpc(npc.id, dmg, now, pr.x, pr.z);
+      if (!res || !owner) continue;
+      const inv = dist > 0.01 ? 1 / dist : 0;
+      this.pendingEvents.push({
+        type: 'hit', victimId: res.npc.id, victimIsPlayer: false,
+        attackerId: owner.id, weapon: 'coconut', damage: dmg,
+        hpRemaining: Math.round(res.npc.hp),
+        x: round2(res.npc.x), y: round2(res.npc.y), z: round2(res.npc.z),
+        dirX: round2(dx * inv), dirY: 0.55, dirZ: round2(dz * inv),
+      });
+      if (res.killed) {
+        const golden = !!res.npc.golden;
+        const award = this.awardKill(owner, false, golden, false, res.npc.x, res.npc.z, now);
+        this.pendingEvents.push({
+          type: 'kill', victimId: res.npc.id, victimIsPlayer: false,
+          victimScale: round2(res.npc.scale), killerId: owner.id,
+          killerName: owner.name, weapon: 'coconut',
+          points: award.points, streak: award.streak, golden,
+          x: round2(res.npc.x), y: round2(res.npc.y), z: round2(res.npc.z),
+          dirX: round2(dx * inv), dirY: 0.55, dirZ: round2(dz * inv),
+        });
+        if (golden) this.onGoldenKilled(now);
+      }
+    }
+  }
+
+  private onGoldenKilled(now: number): void {
+    if (this.goldenNpcId) this.npcManager.removeGolden(this.goldenNpcId);
+    this.goldenNpcId = null;
+    this.scheduleNextGolden(now);
+  }
+
+  private scheduleNextGolden(now: number): void {
+    const override = envMs('GOLDEN_INTERVAL_MS', 0);
+    if (override > 0) {
+      this.nextGoldenAt = now + override;
+    } else if (this.mutator === 'golden_hour') {
+      this.nextGoldenAt = now + 60000 + Math.random() * 30000;
+    } else {
+      this.nextGoldenAt =
+        now + GAME_CONSTANTS.GOLDEN_INTERVAL_MIN_MS +
+        Math.random() * (GAME_CONSTANTS.GOLDEN_INTERVAL_MAX_MS - GAME_CONSTANTS.GOLDEN_INTERVAL_MIN_MS);
+    }
+  }
+
   private handleShoot(
     shooter: PlayerEntity,
     msg: Extract<ClientMessage, { type: 'shoot' }>,
     now: number
   ): void {
+    if (this.roundPhase !== 'playing') return;
     if (this.isChanneling(shooter) || now < shooter.burrowUntil) return;
 
     const len = Math.hypot(msg.dirX, msg.dirY, msg.dirZ);
@@ -879,6 +1314,25 @@ export class GameServer {
       }
     }
 
+    // Smoke clouds block line of sight: the ray dies at the cloud boundary,
+    // whether the target is behind it or inside it. Knife is unaffected.
+    // Burying your gun inside smoke is safe; shooting out of it is not.
+    for (const cloud of this.smokeClouds) {
+      const t = intersectRaySphere(
+        ox, oy, oz, dx, dy, dz,
+        cloud.x, cloud.y + 1.2, cloud.z, cloud.radius * 0.92
+      );
+      const shooterInsideCloud =
+        Math.hypot(ox - cloud.x, oz - cloud.z) < cloud.radius * 0.92;
+      if (shooterInsideCloud) {
+        maxDist = Math.min(maxDist, 2.5);
+      } else if (t !== null && t > 0.4 && t < maxDist) {
+        // Shooter already inside the cloud: visibility is ~2.5 units, so
+        // only point-blank shots land. Bury/knife inside smoke, don't snipe.
+        maxDist = t;
+      }
+    }
+
     let closestT = maxDist;
     let hitTarget: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string } | null =
       null;
@@ -1006,8 +1460,8 @@ export class GameServer {
           dirZ: round2(dz),
         });
         if (res.killed) {
-          shooter.npcKills += 1;
-          shooter.score += GAME_CONSTANTS.NPC_KILL_POINTS;
+          const golden = !!res.npc.golden;
+          const award = this.awardKill(shooter, false, golden, headshot, res.npc.x, res.npc.z, now);
           this.pendingEvents.push({
             type: 'kill',
             victimId: res.npc.id,
@@ -1017,6 +1471,9 @@ export class GameServer {
             killerName: shooter.name,
             weapon,
             headshot,
+            points: award.points,
+            streak: award.streak,
+            golden,
             x: round2(res.npc.x),
             y: round2(res.npc.y),
             z: round2(res.npc.z),
@@ -1024,12 +1481,14 @@ export class GameServer {
             dirY: round2(dy),
             dirZ: round2(dz),
           });
+          if (golden) this.onGoldenKilled(now);
         }
       }
     }
   }
 
   private handleKnife(attacker: PlayerEntity, rawDx: number, rawDz: number, now: number): void {
+    if (this.roundPhase !== 'playing') return;
     if (this.isChanneling(attacker) || now < attacker.burrowUntil) return;
     if (now - attacker.lastKnifeAt < GAME_CONSTANTS.KNIFE_COOLDOWN_MS) return;
 
@@ -1152,8 +1611,8 @@ export class GameServer {
             dirZ: round2(dz),
           });
           if (res.killed) {
-            attacker.npcKills += 1;
-            attacker.score += GAME_CONSTANTS.NPC_KILL_POINTS;
+            const golden = !!res.npc.golden;
+            const award = this.awardKill(attacker, false, golden, false, res.npc.x, res.npc.z, now);
             this.pendingEvents.push({
               type: 'kill',
               victimId: res.npc.id,
@@ -1162,6 +1621,9 @@ export class GameServer {
               killerId: attacker.id,
               killerName: attacker.name,
               weapon: 'knife',
+              points: award.points,
+              streak: award.streak,
+              golden,
               x: round2(res.npc.x),
               y: round2(res.npc.y),
               z: round2(res.npc.z),
@@ -1169,6 +1631,7 @@ export class GameServer {
               dirY: 0.25,
               dirZ: round2(dz),
             });
+            if (golden) this.onGoldenKilled(now);
           }
         }
       }
@@ -1180,7 +1643,7 @@ export class GameServer {
     damage: number,
     attackerId: string,
     attackerName: string,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken',
     dirX: number,
     dirY: number,
     dirZ: number,
@@ -1225,10 +1688,11 @@ export class GameServer {
       victim.reloadStartAt = null;
       victim.respawnAt = now + GAME_CONSTANTS.RESPAWN_DELAY_MS;
 
-      if (killerPlayer) {
-        killerPlayer.playerKills += 1;
-        killerPlayer.score += GAME_CONSTANTS.PLAYER_KILL_POINTS;
-      }
+      victim.streak = 0;
+      victim.headshotStreak = 0;
+      const award = killerPlayer
+        ? this.awardKill(killerPlayer, true, false, !!headshot, victim.x, victim.z, now)
+        : null;
 
       this.pendingEvents.push({
         type: 'kill',
@@ -1240,6 +1704,8 @@ export class GameServer {
         killerName: attackerName,
         weapon,
         headshot,
+        points: award?.points,
+        streak: award?.streak,
         x: round2(victim.x),
         y: round2(victim.y),
         z: round2(victim.z),
@@ -1258,10 +1724,11 @@ export class GameServer {
   private updatePredatorSeagulls(now: number): void {
     if (now >= this.nextSeagullAt && this.seagulls.length < 2) {
       this.spawnPredatorSeagull(now);
-      const interval =
+      let interval =
         GAME_CONSTANTS.SEAGULL_MIN_INTERVAL_MS +
         Math.random() *
           (GAME_CONSTANTS.SEAGULL_MAX_INTERVAL_MS - GAME_CONSTANTS.SEAGULL_MIN_INTERVAL_MS);
+      if (this.mutator === 'seagull_storm') interval /= 2;
       this.nextSeagullAt = now + interval;
     }
 
@@ -1405,9 +1872,12 @@ export class GameServer {
 
   private spawnPredatorSeagull(now: number): void {
     const alivePlayers = Array.from(this.playersById.values()).filter((p) => p.joined && p.alive);
+    const wantedPlayers = alivePlayers.filter((pl) => pl.wantedHeat >= 1);
     const playerChance = Math.min(
       GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX,
-      GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE +
+      (this.mutator === 'seagull_storm'
+        ? GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE * 2
+        : GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE) +
         Math.max(0, alivePlayers.length - 1) *
           GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_PER_EXTRA_PLAYER
     );
@@ -1420,7 +1890,10 @@ export class GameServer {
     let targetIsPlayer = false;
 
     if (attackPlayer) {
-      const p = alivePlayers[Math.floor(Math.random() * alivePlayers.length)];
+      // Seagulls prefer wanted crabs: the island's justice system.
+      const pool =
+        wantedPlayers.length > 0 && Math.random() < 0.75 ? wantedPlayers : alivePlayers;
+      const p = pool[Math.floor(Math.random() * pool.length)];
       targetId = p.id;
       targetX = p.x;
       targetY = p.y + 0.5;
@@ -1477,9 +1950,193 @@ export class GameServer {
     });
   }
 
+
+  // ---- Arcade: rounds + King Crab ---------------------------------------
+
+  private updateRounds(now: number): void {
+    if (this.getJoinedPlayerCount() === 0) {
+      // Empty island: hold the clock so the next player gets a full round.
+      if (this.roundPhase === 'playing') {
+        this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+      }
+      return;
+    }
+    if (now < this.roundEndsAt) return;
+    if (this.roundPhase === 'playing') this.endRound(now);
+    else this.startRound(now);
+  }
+
+  private endRound(now: number): void {
+    const standings = this.getStandings();
+    const winner = standings.length > 0 && standings[0].score > 0 ? standings[0] : null;
+    this.kingId = winner ? winner.id : null;
+    this.pendingEvents.push({
+      type: 'round_end',
+      roundNumber: this.roundNumber,
+      winnerId: winner?.id ?? null,
+      winnerName: winner?.name ?? null,
+      standings: standings.slice(0, 5),
+    });
+    this.roundPhase = 'intermission';
+    this.roundEndsAt = now + envMs('INTERMISSION_MS', GAME_CONSTANTS.INTERMISSION_MS);
+    // Celebration state: everyone alive, throwables/clouds cleared.
+    this.projectiles = [];
+    this.smokeClouds = [];
+    for (const player of this.playersById.values()) {
+      if (player.joined && !player.alive) this.spawnPlayer(player);
+    }
+  }
+
+  private startRound(now: number): void {
+    this.roundNumber += 1;
+    this.roundPhase = 'playing';
+    this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+    for (const player of this.playersById.values()) {
+      if (!player.joined) continue;
+      player.score = 0;
+      player.playerKills = 0;
+      player.npcKills = 0;
+      player.scoreReachedAt = now;
+      player.streak = 0;
+      player.headshotStreak = 0;
+      player.wantedHeat = 0;
+      player.smokeBombs = Math.max(player.smokeBombs, GAME_CONSTANTS.SMOKE_BOMB_START);
+      this.spawnPlayer(player);
+    }
+    const king = this.kingId ? this.playersById.get(this.kingId) : undefined;
+    if (!king || !king.joined) this.kingId = null;
+    this.pendingEvents.push({
+      type: 'round_start',
+      roundNumber: this.roundNumber,
+      mutator: this.mutator,
+      kingId: this.kingId,
+      kingName: king?.name ?? null,
+    });
+  }
+
+  /** All joined players, ranked; ties broken by kills then who got there first. */
+  private getStandings(): LeaderboardEntry[] {
+    const players = Array.from(this.playersById.values()).filter((pl) => pl.joined);
+    players.sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.playerKills - a.playerKills ||
+        a.scoreReachedAt - b.scoreReachedAt
+    );
+    return players.map((pl) => ({
+      id: pl.id, name: pl.name, playerKills: pl.playerKills,
+      npcKills: pl.npcKills, score: pl.score, alive: pl.alive,
+    }));
+  }
+
+  private updateGolden(now: number): void {
+    if (this.goldenNpcId) {
+      const npc = this.npcManager.npcs.get(this.goldenNpcId);
+      if (!npc || npc.state === 'dead') {
+        // Killed by a seagull or already cleaned up.
+        if (npc) this.npcManager.removeGolden(this.goldenNpcId);
+        this.goldenNpcId = null;
+        this.scheduleNextGolden(now);
+      } else if (now >= this.goldenUntil) {
+        this.npcManager.removeGolden(this.goldenNpcId);
+        this.goldenNpcId = null;
+        this.scheduleNextGolden(now);
+      }
+      return;
+    }
+    if (now >= this.nextGoldenAt && this.getJoinedPlayerCount() > 0) {
+      const npc = this.npcManager.spawnGolden();
+      this.goldenNpcId = npc.id;
+      this.goldenUntil = now + GAME_CONSTANTS.GOLDEN_LIFETIME_MS;
+      this.pendingEvents.push({
+        type: 'golden_spawn', x: round2(npc.x), y: round2(npc.y), z: round2(npc.z),
+      });
+    }
+  }
+
+
+  // ---- Easter egg: the Kraken -------------------------------------------
+  // Stand in the water for over 5 continuous seconds and something notices.
+  // 0.9s warning (bubbles, shadow, rumble); reaching sand dodges the slap.
+  // A hit is -50 HP and a kick toward shore. Per-player + global cooldowns
+  // keep it a joke, not a farming mechanic.
+
+  private updateKraken(now: number): void {
+    if (this.pendingKraken && now >= this.pendingKraken.strikeAt) {
+      const pending = this.pendingKraken;
+      this.pendingKraken = null;
+      const victim = this.playersById.get(pending.playerId);
+      const stillInWater =
+        victim?.joined && victim.alive &&
+        getTerrainHeight(victim.x, victim.z) < GAME_CONSTANTS.KRAKEN_DEPTH;
+      // Knockback toward shore: follow the terrain-height gradient uphill,
+      // falling back to island center on flat seabed.
+      const gx =
+        getTerrainHeight(pending.x + 3, pending.z) - getTerrainHeight(pending.x - 3, pending.z);
+      const gz =
+        getTerrainHeight(pending.x, pending.z + 3) - getTerrainHeight(pending.x, pending.z - 3);
+      let dirX = gx;
+      let dirZ = gz;
+      if (Math.hypot(dirX, dirZ) < 0.05) {
+        dirX = -pending.x;
+        dirZ = -pending.z;
+      }
+      const len = Math.hypot(dirX, dirZ) || 1;
+      dirX /= len;
+      dirZ /= len;
+      this.pendingEvents.push({
+        type: 'kraken_strike', targetId: pending.playerId,
+        x: round2(pending.x), z: round2(pending.z),
+        hit: !!stillInWater,
+        knockDirX: round2(dirX), knockDirZ: round2(dirZ),
+        knockPower: GAME_CONSTANTS.KRAKEN_KNOCKBACK,
+      });
+      if (stillInWater && victim) {
+        victim.waterSince = null;
+        this.damagePlayer(
+          victim, GAME_CONSTANTS.KRAKEN_DAMAGE, 'kraken', 'The Kraken', 'kraken',
+          dirX, 0.7, dirZ, now
+        );
+      }
+    }
+
+    if (this.roundPhase !== 'playing' || this.pendingKraken) return;
+    if (now - this.lastKrakenAt < GAME_CONSTANTS.KRAKEN_GLOBAL_COOLDOWN_MS) return;
+    for (const player of this.playersById.values()) {
+      if (!player.joined || !player.alive) continue;
+      if (player.waterSince === null) continue;
+      if (now - player.waterSince < GAME_CONSTANTS.KRAKEN_WATER_MS) continue;
+      if (now < player.krakenCooldownUntil) continue;
+      player.krakenCooldownUntil = now + GAME_CONSTANTS.KRAKEN_PLAYER_COOLDOWN_MS;
+      player.waterSince = null;
+      this.lastKrakenAt = now;
+      this.pendingKraken = {
+        playerId: player.id,
+        strikeAt: now + GAME_CONSTANTS.KRAKEN_WARN_MS,
+        x: player.x,
+        z: player.z,
+      };
+      this.pendingEvents.push({
+        type: 'kraken_warn', targetId: player.id,
+        x: round2(player.x), z: round2(player.z),
+      });
+      break;
+    }
+  }
+
   private tick(dt: number, now: number): void {
-    this.npcManager.update(dt, now);
+    const playerPositions = Array.from(this.playersById.values())
+      .filter((pl) => pl.joined && pl.alive)
+      .map((pl) => ({ x: pl.x, z: pl.z }));
+    this.npcManager.update(dt, now, playerPositions);
+    this.updateRounds(now);
+    this.updateGolden(now);
+    this.updateProjectiles(dt, now);
+    this.updateKraken(now);
     this.updatePredatorSeagulls(now);
+    if (!this.coconutPickup && now >= this.nextCoconutSpawnAt) {
+      this.spawnCoconutPickup();
+    }
 
     // Spawn new random ammo treasure boxes over time up to the cap (never overriding existing boxes!)
     if (now >= this.nextAmmoBoxSpawnAt) {
@@ -1504,10 +2161,19 @@ export class GameServer {
       }
 
       if (!player.alive) {
+        player.waterSince = null;
         if (now >= player.respawnAt) {
           this.spawnPlayer(player);
         }
         continue;
+      }
+
+      // Kraken easter egg: continuous time in water (wading counts,
+      // leaving the water resets the timer).
+      if (getTerrainHeight(player.x, player.z) < GAME_CONSTANTS.KRAKEN_DEPTH && now >= player.burrowUntil) {
+        if (player.waterSince === null) player.waterSince = now;
+      } else {
+        player.waterSince = null;
       }
 
       // Slower tactical health regeneration (quicker when taking cover behind rocks or plants!)
@@ -1527,6 +2193,30 @@ export class GameServer {
         );
       } else if (player.hp < player.maxHp && now - player.lastDamagedAt >= regenDelay) {
         player.hp = Math.min(player.maxHp, player.hp + regenRate * dt);
+      }
+
+      // Wanted heat decays; hiding the gun cools you down faster.
+      if (player.wantedHeat > 0) {
+        const decayMs =
+          player.weapon === 'hidden' || player.weapon === 'knife'
+            ? GAME_CONSTANTS.WANTED_DECAY_HIDDEN_MS_PER_STAR
+            : GAME_CONSTANTS.WANTED_DECAY_MS_PER_STAR;
+        player.wantedHeat = Math.max(0, player.wantedHeat - dt / (decayMs / 1000));
+        // Nearby NPCs point and scream at a wanted crab.
+        if (player.wantedHeat >= 2 && now - player.lastWantedScreamAt > 2600) {
+          player.lastWantedScreamAt = now;
+          for (const npc of this.npcManager.npcs.values()) {
+            if (npc.state === 'dead' || npc.golden) continue;
+            const dx = npc.x - player.x;
+            const dz = npc.z - player.z;
+            if (dx * dx + dz * dz < 15 * 15 && Math.random() < 0.5) {
+              npc.chatText = WANTED_SCREAMS[Math.floor(Math.random() * WANTED_SCREAMS.length)];
+              npc.chatUntil = now + 2000;
+              npc.rotY = Math.atan2(player.x - npc.x, player.z - npc.z);
+              break;
+            }
+          }
+        }
       }
 
       if (player.buryStartAt !== null) {
@@ -1570,6 +2260,7 @@ export class GameServer {
           player.lootBoxId = null;
           player.state = 'idle';
           player.clips += GAME_CONSTANTS.AMMO_BOX_CLIPS_GAIN;
+          player.smokeBombs = Math.min(GAME_CONSTANTS.SMOKE_BOMB_MAX, player.smokeBombs + 1);
           this.pendingEvents.push({
             type: 'box_looted',
             crabId: player.id,
@@ -1640,7 +2331,11 @@ export class GameServer {
         round2(player.rotY), round2(player.scale), Math.round(player.hp),
         crabStateIndex(player.state), weaponStateIndex(player.weapon),
         round2(buryProgress),
-        this.isSmokeBuffed(player, now) ? 1 : 0, // flags bit 0: cigarette buff
+        (this.isSmokeBuffed(player, now) ? 1 : 0) |
+          (player.id === this.kingId ? 2 : 0) |
+          (Math.min(5, Math.ceil(player.wantedHeat)) << 3) |
+          (player.shellIdx << 6) |
+          (player.hatIdx << 9),
       ];
       if (player.chatText) wire.push(player.chatText);
       crabs.push(wire);
@@ -1678,6 +2373,36 @@ export class GameServer {
       this.lastLeaderboardJson = leaderboardJson;
       this.leaderboardVersion++;
     }
+    const coconutPickup: ShotgunPickupSnapshot | null = this.coconutPickup
+      ? {
+          id: this.coconutPickup.id,
+          x: round2(this.coconutPickup.x),
+          y: round2(this.coconutPickup.y),
+          z: round2(this.coconutPickup.z),
+        }
+      : null;
+    const projectiles: ProjectileWire[] = this.projectiles.map((pr) => [
+      pr.id, pr.kind === 'coconut' ? 1 : 0, round2(pr.x), round2(pr.y), round2(pr.z),
+    ]);
+    const smokeClouds: SmokeCloudWire[] = this.smokeClouds.map((cl) => [
+      cl.id, round2(cl.x), round2(cl.y), round2(cl.z), cl.radius,
+      round2(Math.max(0, (cl.until - now) / GAME_CONSTANTS.SMOKE_CLOUD_MS)),
+    ]);
+    const roundJson = JSON.stringify({
+      phase: this.roundPhase,
+      roundNumber: this.roundNumber,
+      endsInMs: Math.max(0, this.roundEndsAt - now),
+      kingId: this.kingId,
+      mutator: this.mutator,
+    });
+    const rosterWire: RosterWire[] = Array.from(this.playersById.values())
+      .filter((pl) => pl.joined)
+      .map((pl) => [pl.id, pl.name] as RosterWire);
+    const rosterJson = JSON.stringify(rosterWire);
+    if (rosterJson !== this.lastRosterJson) {
+      this.lastRosterJson = rosterJson;
+      this.rosterVersion++;
+    }
     const onlinePlayers = this.getJoinedPlayerCount();
     const eventsToSend = this.pendingEvents.length > 0 ? this.pendingEvents.splice(0) : null;
     // Serialize the shared parts ONCE per tick; previously the whole ~21KB
@@ -1690,8 +2415,12 @@ export class GameServer {
       `{"type":"snapshot","serverTime":${now},"crabs":${JSON.stringify(crabs)}` +
       `,"seagulls":${JSON.stringify(seagulls)},"ammoBoxes":${JSON.stringify(ammoBoxes)}` +
       `,"cigarettePacks":${JSON.stringify(cigarettePacks)}` +
-      `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"onlinePlayers":${onlinePlayers},"self":`;
+      `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"coconutPickup":${JSON.stringify(coconutPickup)}` +
+      `,"projectiles":${JSON.stringify(projectiles)},"smokeClouds":${JSON.stringify(smokeClouds)}` +
+      `,"round":${roundJson},"onlinePlayers":${onlinePlayers},"self":`;
     const snapshotTailWithLeaderboard = `,"leaderboard":${leaderboardJson}}`;
+    const snapshotTailWithRoster = `,"roster":${rosterJson}}`;
+    const snapshotTailWithBoth = `,"leaderboard":${leaderboardJson},"roster":${rosterJson}}`;
     const snapshotTail = '}';
 
     for (const player of this.clients.values()) {
@@ -1738,6 +2467,11 @@ export class GameServer {
             score: player.score,
             playerKills: player.playerKills,
             npcKills: player.npcKills,
+            smokeBombs: player.smokeBombs,
+            coconuts: player.coconuts,
+            wantedStars: Math.min(5, Math.ceil(player.wantedHeat)),
+            streak: now < player.streakExpiresAt ? player.streak : 0,
+            isKing: player.id === this.kingId,
           }
         : undefined;
 
@@ -1746,11 +2480,19 @@ export class GameServer {
       if (includeLeaderboard) {
         player.sentLeaderboardVersion = this.leaderboardVersion;
       }
+      const includeRoster = player.sentRosterVersion !== this.rosterVersion;
+      if (includeRoster) player.sentRosterVersion = this.rosterVersion;
       this.sendRaw(
         player.ws,
         snapshotHead +
           JSON.stringify(selfState ?? null) +
-          (includeLeaderboard ? snapshotTailWithLeaderboard : snapshotTail)
+          (includeLeaderboard && includeRoster
+            ? snapshotTailWithBoth
+            : includeLeaderboard
+              ? snapshotTailWithLeaderboard
+              : includeRoster
+                ? snapshotTailWithRoster
+                : snapshotTail)
       );
     }
   }

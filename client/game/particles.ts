@@ -130,6 +130,41 @@ const featherGrayMat = new THREE.MeshBasicMaterial({
 const MAX_PARTICLES = 420;
 const MAX_DECALS = 90;
 
+// Soft radial sprite texture for smoke-bomb clouds.
+let smokeSpriteTex: THREE.Texture | null = null;
+function getSmokeSpriteTexture(): THREE.Texture {
+  if (smokeSpriteTex) return smokeSpriteTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(235,232,225,0.85)');
+  grad.addColorStop(0.55, 'rgba(210,206,198,0.45)');
+  grad.addColorStop(1, 'rgba(200,196,188,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  smokeSpriteTex = new THREE.CanvasTexture(canvas);
+  return smokeSpriteTex;
+}
+
+interface CloudSprite {
+  sprite: THREE.Sprite;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+  driftX: number;
+  driftZ: number;
+  baseOpacity: number;
+}
+
+const confettiMats = [0xff5a5a, 0xffc93c, 0x4ce08a, 0x4aa8ff, 0xc77dff, 0xff8fab].map(
+  (c) => new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide })
+);
+const confettiGeo = new THREE.PlaneGeometry(0.16, 0.26);
+const sparkleMat = new THREE.MeshBasicMaterial({ color: 0xffd94a });
+const coconutChunkMat = createToonMaterial(0x6b4423);
+
 export class ParticleSystem {
   private readonly group = new THREE.Group();
   private particles: Particle[] = [];
@@ -152,6 +187,8 @@ export class ParticleSystem {
     this.group.remove(mesh);
     if (this.meshPool.length < MAX_PARTICLES) this.meshPool.push(mesh);
   }
+  private cloudSprites: CloudSprite[] = [];
+  private shockwaves: Array<{ mesh: THREE.Mesh; life: number; maxLife: number; maxScale: number }> = [];
   private tracers: Tracer[] = [];
   private decals: GroundDecal[] = [];
   private ragdolls: RagdollBody[] = [];
@@ -398,7 +435,7 @@ export class ParticleSystem {
     x: number,
     y: number,
     z: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken',
     dirX = 0,
     dirY = 0.3,
     dirZ = 0,
@@ -516,7 +553,7 @@ export class ParticleSystem {
     dirX: number,
     dirY: number,
     dirZ: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken',
     isPlayer: boolean
   ): void {
     // Cap active corpses so frame rate never dips
@@ -530,7 +567,9 @@ export class ParticleSystem {
     const ny = dirY / len;
     const nz = dirZ / len;
     const blastPower =
-      weapon === 'shotgun'
+      weapon === 'coconut'
+        ? 24.0
+        : weapon === 'shotgun'
         ? 21.0
         : weapon === 'pistol'
         ? isPlayer
@@ -686,6 +725,132 @@ export class ParticleSystem {
     this.spawnSandPuff(x, y, z, 7, 1.15);
   }
 
+
+  /** Dense smoke-bomb cloud: pooled soft sprites that grow, drift and fade. */
+  public spawnSmokeCloud(x: number, y: number, z: number, radius: number, durationSec: number): void {
+    const count = 44;
+    for (let i = 0; i < count; i++) {
+      if (this.cloudSprites.length >= 240) break;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * radius * 0.82;
+      const mat = new THREE.SpriteMaterial({
+        map: getSmokeSpriteTexture(),
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(
+        x + Math.cos(a) * r,
+        y + 0.4 + Math.random() * 2.6,
+        z + Math.sin(a) * r
+      );
+      const baseScale = 3.2 + Math.random() * 3.4;
+      sprite.scale.setScalar(baseScale * 0.4);
+      sprite.renderOrder = 6;
+      this.group.add(sprite);
+      this.cloudSprites.push({
+        sprite,
+        life: -Math.random() * 0.7, // staggered birth
+        maxLife: durationSec,
+        baseScale,
+        driftX: (Math.random() - 0.5) * 0.5,
+        driftZ: (Math.random() - 0.5) * 0.5,
+        baseOpacity: 0.5 + Math.random() * 0.35,
+      });
+    }
+  }
+
+  /** Coconut bomb explosion: fireball, chunks, sand, shockwave ring, flash. */
+  public spawnExplosion(x: number, y: number, z: number, radius: number): void {
+    const light = new THREE.PointLight(0xff8c3a, 26, radius * 4);
+    light.position.set(x, y + 1.2, z);
+    this.group.add(light);
+    this.flashes.push({ light, life: 0, maxLife: 0.32 });
+
+    // Shockwave ring racing across the sand.
+    const ring = new THREE.Mesh(
+      rippleGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xffe9c4, transparent: true, opacity: 0.85,
+        depthWrite: false, side: THREE.DoubleSide,
+      })
+    );
+    ring.position.set(x, getTerrainHeight(x, z) + 0.12, z);
+    ring.scale.setScalar(0.6);
+    this.group.add(ring);
+    this.shockwaves.push({ mesh: ring, life: 0, maxLife: 0.55, maxScale: radius * 2.1 });
+
+    for (let i = 0; i < 46; i++) {
+      const kind = i % 5;
+      const mesh = this.obtainMesh(
+        kind === 0 ? shardGeo : kind === 1 ? puffGeo : sparkGeo,
+        kind === 0 ? coconutChunkMat : kind === 1 ? darkSmokeMat : i % 2 === 0 ? flashMat : sparkMat
+      );
+      if (!mesh) break;
+      const a = Math.random() * Math.PI * 2;
+      const spd = 3 + Math.random() * 11;
+      mesh.position.set(x, y + 0.4, z);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 4 + Math.random() * 10,
+        vz: Math.sin(a) * spd,
+        gravity: kind === 1 ? -1.2 : 19,
+        life: 0,
+        maxLife: kind === 1 ? 1.3 : 0.55 + Math.random() * 0.5,
+        startScale: kind === 1 ? 1.6 : 1.3,
+        endScale: kind === 1 ? 4.2 : 0.08,
+        spin: 13,
+      });
+    }
+    this.spawnSandPuff(x, y, z, 14, 2.0);
+    this.spawnSplatterDecal(x, z, 1.6, 7);
+  }
+
+  /** Arcade confetti burst (King Crab crowning, golden crab kill). */
+  public spawnConfetti(x: number, y: number, z: number, count = 60): void {
+    for (let i = 0; i < count; i++) {
+      const mesh = this.obtainMesh(confettiGeo, confettiMats[i % confettiMats.length]);
+      if (!mesh) break;
+      const a = Math.random() * Math.PI * 2;
+      const spd = 1.5 + Math.random() * 5;
+      mesh.position.set(x, y + 1.2, z);
+      mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 6 + Math.random() * 6,
+        vz: Math.sin(a) * spd,
+        gravity: 5.5, // flutter down
+        life: 0,
+        maxLife: 1.8 + Math.random() * 1.1,
+        startScale: 1,
+        endScale: 0.85,
+        spin: 9,
+      });
+    }
+  }
+
+  /** Golden sparkle trail puff. */
+  public spawnSparkle(x: number, y: number, z: number): void {
+    const mesh = this.obtainMesh(sparkGeo, sparkleMat);
+    if (!mesh) return;
+    mesh.position.set(x + (Math.random() - 0.5) * 0.7, y + 0.5 + Math.random() * 0.7, z + (Math.random() - 0.5) * 0.7);
+    this.particles.push({
+      mesh,
+      vx: (Math.random() - 0.5) * 0.8,
+      vy: 1.1 + Math.random() * 0.9,
+      vz: (Math.random() - 0.5) * 0.8,
+      gravity: -0.4,
+      life: 0,
+      maxLife: 0.75,
+      startScale: 0.9,
+      endScale: 0.05,
+      spin: 8,
+    });
+  }
+
   public update(dt: number): void {
     // 1. Update muzzle flash lights
     for (let i = this.flashes.length - 1; i >= 0; i--) {
@@ -820,6 +985,43 @@ export class ParticleSystem {
       const t = r.life / r.maxLife;
       r.mesh.scale.setScalar(0.5 + t * 2.1);
       (r.mesh.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - t);
+    }
+
+    // 4c. Smoke-bomb cloud sprites: grow in, hold, fade out with the cloud.
+    for (let i = this.cloudSprites.length - 1; i >= 0; i--) {
+      const c = this.cloudSprites[i];
+      c.life += dt;
+      if (c.life >= c.maxLife) {
+        this.group.remove(c.sprite);
+        (c.sprite.material as THREE.SpriteMaterial).dispose();
+        this.cloudSprites.splice(i, 1);
+        continue;
+      }
+      if (c.life < 0) continue;
+      const fadeIn = Math.min(1, c.life / 0.85);
+      const fadeOut = Math.min(1, (c.maxLife - c.life) / 1.6);
+      const mat = c.sprite.material as THREE.SpriteMaterial;
+      mat.opacity = c.baseOpacity * fadeIn * fadeOut;
+      const grow = 0.4 + 0.6 * Math.min(1, c.life / 1.4);
+      c.sprite.scale.setScalar(c.baseScale * grow);
+      c.sprite.position.x += c.driftX * dt;
+      c.sprite.position.z += c.driftZ * dt;
+      c.sprite.position.y += dt * 0.14;
+    }
+
+    // 4d. Explosion shockwave rings.
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const w = this.shockwaves[i];
+      w.life += dt;
+      if (w.life >= w.maxLife) {
+        this.group.remove(w.mesh);
+        (w.mesh.material as THREE.Material).dispose();
+        this.shockwaves.splice(i, 1);
+        continue;
+      }
+      const t = w.life / w.maxLife;
+      w.mesh.scale.setScalar(0.6 + (w.maxScale - 0.6) * (1 - (1 - t) * (1 - t)));
+      (w.mesh.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - t);
     }
 
     // 5. Update decals (splatter pools & buried gun mounds)

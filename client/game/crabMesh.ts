@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GAME_CONSTANTS, SHELL_COLORS } from '../../shared/constants';
 import type { CrabActionState, WeaponVisualState } from '../../shared/protocol';
 import { buildBlunderbussShotgunModel } from './pickupsMesh';
 import {
@@ -147,6 +148,84 @@ interface LegRig {
   side: -1 | 1;
 }
 
+
+// ---- Unlockable hats + King Crab crown (index matches shared HATS) ------
+const goldMat = createStylizedMaterial(0xf0bd42, {
+  roughness: 0.25, metalness: 0.85, emissive: 0x704208, emissiveIntensity: 0.45,
+});
+const blackMat = createStylizedMaterial(0x17181c, { roughness: 0.4 });
+const partyMat = createStylizedMaterial(0xff5a8a, { roughness: 0.6 });
+const haloMat = new THREE.MeshBasicMaterial({ color: 0xffe98a });
+
+function buildCrown(): THREE.Group {
+  const g = new THREE.Group();
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.38, 0.2, 10, 1, true), goldMat);
+  g.add(band);
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 5), goldMat);
+    spike.position.set(Math.cos(a) * 0.34, 0.2, Math.sin(a) * 0.34);
+    g.add(spike);
+  }
+  const jewel = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6),
+    createStylizedMaterial(0xd91c26, { roughness: 0.2, emissive: 0x5c0810, emissiveIntensity: 0.6 }));
+  jewel.position.set(0, 0.02, 0.38);
+  g.add(jewel);
+  return g;
+}
+
+function buildHat(idx: number): THREE.Group | null {
+  const g = new THREE.Group();
+  switch (idx) {
+    case 1: { // party hat
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.72, 10), partyMat);
+      cone.position.y = 0.34;
+      cone.rotation.z = 0.14;
+      const pom = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6),
+        createStylizedMaterial(0xffffff, { roughness: 0.9 }));
+      pom.position.set(-0.1, 0.72, 0);
+      g.add(cone, pom);
+      return g;
+    }
+    case 2: { // sunglasses over the eyestalks
+      for (const side of [-1, 1]) {
+        const lens = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.2, 0.05), blackMat);
+        lens.position.set(side * 0.3, 0.02, 0.16);
+        g.add(lens);
+      }
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.05, 0.05), blackMat);
+      bridge.position.set(0, 0.06, 0.16);
+      g.add(bridge);
+      g.position.set(0, 0.52, 0.42);
+      return g;
+    }
+    case 3: { // pirate hat
+      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.56, 0.07, 12), blackMat);
+      brim.scale.set(1, 1, 0.82);
+      const top = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 7), blackMat);
+      top.scale.set(1, 0.62, 0.85);
+      top.position.y = 0.1;
+      const skull = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6),
+        createStylizedMaterial(0xf2ece0, { roughness: 0.7 }));
+      skull.position.set(0, 0.12, 0.36);
+      g.add(brim, top, skull);
+      g.rotation.x = -0.08;
+      return g;
+    }
+    case 4: { // halo
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.045, 8, 22), haloMat);
+      ring.rotation.x = Math.PI / 2 - 0.18;
+      ring.position.y = 0.42;
+      g.add(ring);
+      return g;
+    }
+    case 5:
+      return buildCrown();
+    default:
+      return null;
+  }
+}
+
 export class CrabVisual {
   public readonly root: THREE.Group;
   private readonly bodyPivot: THREE.Group;
@@ -205,6 +284,13 @@ export class CrabVisual {
   public weapon: WeaponVisualState = 'hidden';
   public buryProgress = 0;
   public smokeBuffed = false;
+  public isGolden = false;
+  private ownShellMat: THREE.MeshStandardMaterial;
+  private hatGroup: THREE.Group | null = null;
+  private crownGroup: THREE.Group | null = null;
+  private cosmeticsKey = '';
+  private wantedSprite: THREE.Sprite | null = null;
+  private wantedKey = '';
 
   private prevPosX = 0;
   private prevPosZ = 0;
@@ -230,8 +316,11 @@ export class CrabVisual {
     this.bodyPivot.position.y = 0.52;
     this.root.add(this.bodyPivot);
 
+    // Per-crab shell material so unlockable colors / King gold / golden
+    // crab tint only this crab (geometry and texture stay shared).
+    this.ownShellMat = shellMat.clone();
     // Armored mottled carapace + subtle dorsal chitin ridges
-    const shell = new THREE.Mesh(bodyGeo, shellMat);
+    const shell = new THREE.Mesh(bodyGeo, this.ownShellMat);
     shell.castShadow = true;
     shell.receiveShadow = true;
     addToonOutline(shell, 1.045);
@@ -378,7 +467,7 @@ export class CrabVisual {
     arm.position.set(side * 0.06, 0, 0.14);
     g.add(arm);
 
-    const bulb = new THREE.Mesh(clawGeo, shellMat);
+    const bulb = new THREE.Mesh(clawGeo, this.ownShellMat);
     bulb.position.set(side * 0.06, 0.05, 0.42);
     bulb.castShadow = true;
     addToonOutline(bulb, 1.055);
@@ -397,6 +486,94 @@ export class CrabVisual {
     // Arm + pincers are detail; the claw bulb itself stays at all distances.
     this.detailParts.push(arm, upperPincer, lowerPincer);
     return g;
+  }
+
+
+  /** Shell color + hat from unlocks; King/golden gold overrides both. */
+  public setCosmetics(shellIdx: number, hatIdx: number, isKing: boolean, isGolden: boolean): void {
+    this.isGolden = isGolden;
+    const key = `${shellIdx}|${hatIdx}|${isKing ? 1 : 0}|${isGolden ? 1 : 0}`;
+    if (key === this.cosmeticsKey) return;
+    this.cosmeticsKey = key;
+    const gold = isKing || isGolden;
+    const color = gold
+      ? 0xffc93c
+      : SHELL_COLORS[Math.max(0, Math.min(SHELL_COLORS.length - 1, shellIdx))].color;
+    this.ownShellMat.color.setHex(color);
+    this.ownShellMat.emissive.setHex(gold ? 0x6b4a08 : 0x000000);
+    this.ownShellMat.emissiveIntensity = gold ? 0.55 : 0;
+    this.ownShellMat.metalness = gold ? 0.55 : 0.1;
+
+    if (this.hatGroup) {
+      this.bodyPivot.remove(this.hatGroup);
+      this.hatGroup = null;
+    }
+    if (this.crownGroup) {
+      this.bodyPivot.remove(this.crownGroup);
+      this.crownGroup = null;
+    }
+    if (isKing) {
+      this.crownGroup = buildCrown();
+      this.crownGroup.position.set(0, 0.62, 0.08);
+      this.crownGroup.rotation.x = -0.1;
+      this.bodyPivot.add(this.crownGroup);
+    } else if (!isGolden && hatIdx > 0) {
+      this.hatGroup = buildHat(hatIdx);
+      if (this.hatGroup) {
+        if (hatIdx !== 2) this.hatGroup.position.set(0, 0.52, 0.05);
+        this.bodyPivot.add(this.hatGroup);
+      }
+    }
+  }
+
+  /**
+   * Wanted nameplate: name + stars above the crab. At 3+ stars it renders
+   * through walls (depthTest off) so the hunted leader cannot hide.
+   */
+  public setWanted(stars: number, name: string): void {
+    const key = stars > 0 ? `${stars}|${name}` : '';
+    if (key === this.wantedKey) return;
+    this.wantedKey = key;
+    if (!key) {
+      if (this.wantedSprite) this.wantedSprite.visible = false;
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = 420;
+    canvas.height = 110;
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = 'rgba(20,14,10,0.82)';
+    roundRect(ctx, 30, 8, 360, 92, 22);
+    ctx.fill();
+    ctx.strokeStyle = stars >= 3 ? '#ff4747' : '#f6c445';
+    ctx.lineWidth = 4;
+    roundRect(ctx, 30, 8, 360, 92, 22);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd94a';
+    ctx.font = 'bold 34px "Nunito", sans-serif';
+    ctx.fillText('★'.repeat(stars) + '☆'.repeat(5 - stars), 210, 48);
+    ctx.fillStyle = '#faf5ea';
+    ctx.font = 'bold 30px "Nunito", sans-serif';
+    ctx.fillText(name.slice(0, 16), 210, 88);
+    const tex = new THREE.CanvasTexture(canvas);
+    if (!this.wantedSprite) {
+      this.wantedSprite = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })
+      );
+      this.wantedSprite.scale.set(3.1, 0.81, 1);
+      this.wantedSprite.position.set(0, 2.75, 0);
+      this.root.add(this.wantedSprite);
+    } else {
+      const mat = this.wantedSprite.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+    const mat = this.wantedSprite.material as THREE.SpriteMaterial;
+    mat.depthTest = stars < GAME_CONSTANTS.WANTED_NAMEPLATE_THROUGH_WALLS_STARS;
+    this.wantedSprite.renderOrder = mat.depthTest ? 12 : 30;
+    this.wantedSprite.visible = true;
   }
 
   public setScale(scale: number): void {
@@ -816,6 +993,11 @@ export class CrabVisual {
       this.hpTex?.dispose();
       this.hpSprite.material.dispose();
     }
+    if (this.wantedSprite) {
+      (this.wantedSprite.material as THREE.SpriteMaterial).map?.dispose();
+      this.wantedSprite.material.dispose();
+    }
+    this.ownShellMat.dispose();
   }
 }
 

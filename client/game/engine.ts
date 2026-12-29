@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GAME_CONSTANTS } from '../../shared/constants';
+import { GAME_CONSTANTS, MUTATORS, TAUNTS } from '../../shared/constants';
 import type {
   AmmoBoxSnapshot,
   CigarettePackSnapshot,
@@ -7,7 +7,11 @@ import type {
   GameEffectEvent,
   LeaderboardEntry,
   PredatorSeagullSnapshot,
+  ProjectileSnapshot,
+  RosterEntry,
+  RoundState,
   SelfPlayerState,
+  SmokeCloudSnapshot,
   ServerMessage,
   ShotgunPickupSnapshot,
 } from '../../shared/protocol';
@@ -16,8 +20,9 @@ import { SoundManager } from '../audio';
 import { NetworkClient } from '../network';
 import { CrabVisual } from './crabMesh';
 import { createIslandVisuals, type IslandVisuals } from './island';
+import { KrakenVisual } from './krakenMesh';
 import { ParticleSystem } from './particles';
-import { buildAmmoBoxVisual, buildCigarettePackVisual, buildShotgunPickupVisual } from './pickupsMesh';
+import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual, buildCoconutVisual, buildShotgunPickupVisual, buildSmokeBombVisual } from './pickupsMesh';
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { PredatorSeagullVisual } from './seagullMesh';
 
@@ -35,7 +40,11 @@ export interface HudUpdateData {
   killedByWeapon: string | null;
   nearAmmoBox: boolean;
   nearShotgun: boolean;
+  nearCoconut: boolean;
   nearCigPack: boolean;
+  round: RoundState | null;
+  mutatorName: string;
+  mutatorDesc: string;
   crouchedInCover: boolean;
   isAiming: boolean;
   staminaRatio: number; // 0..1
@@ -52,6 +61,7 @@ export interface EngineCallbacks {
   onDamageFlash: () => void;
   onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
   onToggleHelp: () => void;
+  onRoundEnd: (winnerName: string | null, standings: LeaderboardEntry[], roundNumber: number) => void;
 }
 
 export class BattleCrabsEngine {
@@ -72,6 +82,20 @@ export class BattleCrabsEngine {
     string,
     { group: THREE.Group; data: CigarettePackSnapshot }
   > = new Map();
+  private coconutVisual: {
+    id: string;
+    group: THREE.Group;
+    ring: THREE.Mesh;
+    data: ShotgunPickupSnapshot;
+  } | null = null;
+  private readonly projectileVisuals: Map<string, { group: THREE.Group; kind: 'smoke' | 'coconut' }> = new Map();
+  private readonly activeCloudIds: Set<string> = new Set();
+  private roster: Map<string, string> = new Map();
+  private roundState: RoundState | null = null;
+  private lastCountdownSec = -1;
+  private tauntBubbles: Map<string, { text: string; until: number }> = new Map();
+  private krakenVisuals: KrakenVisual[] = [];
+  private pendingKraken: KrakenVisual | null = null;
   private shotgunVisual: {
     id: string;
     group: THREE.Group;
@@ -170,9 +194,10 @@ export class BattleCrabsEngine {
     this.loop(performance.now());
   }
 
-  public joinGame(nickname: string): void {
+  public joinGame(nickname: string, shellIdx = 0, hatIdx = 0): void {
     this.sound.unlock();
-    this.network.send({ type: 'join', name: nickname });
+    const mutator = new URLSearchParams(window.location.search).get('mutator') ?? undefined;
+    this.network.send({ type: 'join', name: nickname, shellIdx, hatIdx, mutator });
   }
 
   public requestPointerLock(): void {
@@ -300,8 +325,14 @@ export class BattleCrabsEngine {
       this.performKnifeAttack();
     } else if (e.code === 'KeyT') {
       this.network.send({ type: 'emote', emote: 'talk' });
-    } else if (e.code === 'KeyG') {
+    } else if (!e.repeat && e.code === 'KeyG') {
+      this.tryThrow('smoke');
+    } else if (!e.repeat && e.code === 'KeyH') {
+      this.tryThrow('coconut');
+    } else if (!e.repeat && e.code === 'KeyX') {
       this.network.send({ type: 'emote', emote: 'dig' });
+    } else if (!e.repeat && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
+      this.network.send({ type: 'taunt', tauntIdx: Number(e.code.slice(-1)) - 1 });
     }
   };
 
@@ -423,12 +454,51 @@ export class BattleCrabsEngine {
     );
   }
 
+  private isNearCoconut(): boolean {
+    if (!this.coconutVisual) return false;
+    return (
+      Math.hypot(this.coconutVisual.data.x - this.px, this.coconutVisual.data.z - this.pz) <=
+      GAME_CONSTANTS.COCONUT_PICKUP_RANGE
+    );
+  }
+
+  private tryThrow(kind: 'smoke' | 'coconut'): void {
+    if (!this.selfState?.alive || this.isActionLocked()) return;
+    if (kind === 'smoke' && this.selfState.smokeBombs <= 0 &&
+        this.roundState?.mutator !== 'smoke_party') {
+      this.callbacks.onFeedEvent('No smoke bombs! Loot a treasure box [Hold E].', 'info');
+      return;
+    }
+    if (kind === 'coconut' && this.selfState.coconuts <= 0) {
+      this.callbacks.onFeedEvent('No coconut bomb! Find the glowing coconut pickup.', 'info');
+      return;
+    }
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), this.env.camera);
+    const dir = raycaster.ray.direction;
+    this.pRotY = Math.atan2(dir.x, dir.z);
+    this.sound.playThrowWhoosh();
+    const localCrab = this.playerId ? this.crabs.get(this.playerId) : null;
+    localCrab?.triggerSlash();
+    this.network.send({ type: 'throw', kind, dirX: dir.x, dirY: dir.y, dirZ: dir.z });
+  }
+
   private handleInteractPress(): void {
     if (!this.selfState || !this.selfState.alive) return;
 
     // 1. Grab special island Shotgun if standing right beside it!
     if (this.isNearShotgun()) {
       this.network.send({ type: 'pickup_shotgun' });
+      return;
+    }
+
+    // 1b. Grab the coconut bomb pickup.
+    if (this.isNearCoconut()) {
+      if ((this.selfState.coconuts ?? 0) >= 1) {
+        this.callbacks.onFeedEvent('Already carrying a coconut bomb [H] to throw.', 'info');
+      } else {
+        this.network.send({ type: 'pickup_coconut' });
+      }
       return;
     }
 
@@ -714,7 +784,27 @@ export class BattleCrabsEngine {
       case 'snapshot': {
         // Leaderboard is omitted from snapshots where it did not change.
         if (msg.leaderboard) this.leaderboard = msg.leaderboard;
+        if (msg.roster) {
+          this.roster = new Map(msg.roster.map((r: RosterEntry) => [r.id, r.name]));
+        }
         this.onlinePlayers = msg.onlinePlayers;
+        if (msg.round) {
+          const prevMutator = this.roundState?.mutator;
+          this.roundState = msg.round;
+          if (prevMutator !== msg.round.mutator) {
+            this.env.setFoggy(msg.round.mutator === 'fog');
+          }
+          // Last-10s round countdown ticks.
+          if (msg.round.phase === 'playing' && msg.round.endsInMs <= GAME_CONSTANTS.ROUND_COUNTDOWN_MS) {
+            const sec = Math.ceil(msg.round.endsInMs / 1000);
+            if (sec !== this.lastCountdownSec && sec > 0) {
+              this.lastCountdownSec = sec;
+              if (this.joined) this.sound.playCountdownTick(sec <= 1);
+            }
+          } else {
+            this.lastCountdownSec = -1;
+          }
+        }
 
         // Detect respawn so local position teleports to new server spawn cleanly
         if (msg.self) {
@@ -749,6 +839,9 @@ export class BattleCrabsEngine {
         this.syncCrabsFromSnapshot(msg.crabs);
         this.syncSeagullsFromSnapshot(msg.seagulls ?? []);
         this.syncPickupsFromSnapshot(msg.ammoBoxes ?? [], msg.shotgunPickup ?? null, msg.cigarettePacks ?? []);
+        this.syncCoconutPickup(msg.coconutPickup ?? null);
+        this.syncProjectiles(msg.projectiles ?? []);
+        this.syncSmokeClouds(msg.smokeClouds ?? []);
         this.emitHud();
         break;
       }
@@ -785,7 +878,15 @@ export class BattleCrabsEngine {
       crab.weapon = snap.weapon;
       crab.buryProgress = snap.buryProgress;
       crab.smokeBuffed = snap.smokeBuffed;
-      crab.setChatText(snap.chatText);
+      crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden);
+      crab.setWanted(snap.wantedStars, this.roster.get(snap.id) ?? '');
+      const taunt = this.tauntBubbles.get(snap.id);
+      if (taunt && performance.now() < taunt.until) {
+        crab.setChatText(taunt.text);
+      } else {
+        if (taunt) this.tauntBubbles.delete(snap.id);
+        crab.setChatText(snap.chatText);
+      }
 
       // For local player, keep local movement states responsive while trusting server bury/slash/dig!
       if (snap.id !== this.playerId) {
@@ -905,6 +1006,63 @@ export class BattleCrabsEngine {
         entry.data = pk;
       }
       entry.group.visible = pk.available;
+    }
+  }
+
+
+  private syncCoconutPickup(coconut: ShotgunPickupSnapshot | null): void {
+    if (coconut) {
+      if (!this.coconutVisual || this.coconutVisual.id !== coconut.id) {
+        if (this.coconutVisual) this.env.scene.remove(this.coconutVisual.group);
+        const vis = buildCoconutPickupVisual();
+        vis.group.position.set(coconut.x, coconut.y, coconut.z);
+        this.env.scene.add(vis.group);
+        this.coconutVisual = { id: coconut.id, ...vis, data: coconut };
+      } else {
+        this.coconutVisual.data = coconut;
+      }
+    } else if (this.coconutVisual) {
+      this.env.scene.remove(this.coconutVisual.group);
+      this.coconutVisual = null;
+    }
+  }
+
+  private syncProjectiles(snaps: ProjectileSnapshot[]): void {
+    const active = new Set<string>();
+    for (const pr of snaps) {
+      active.add(pr.id);
+      let entry = this.projectileVisuals.get(pr.id);
+      if (!entry) {
+        const group = pr.kind === 'coconut' ? buildCoconutVisual(0.95) : buildSmokeBombVisual();
+        group.position.set(pr.x, pr.y, pr.z);
+        this.env.scene.add(group);
+        entry = { group, kind: pr.kind };
+        this.projectileVisuals.set(pr.id, entry);
+      }
+      entry.group.position.set(pr.x, pr.y, pr.z);
+      entry.group.rotation.x += 0.35;
+      entry.group.rotation.z += 0.22;
+    }
+    for (const [id, entry] of this.projectileVisuals) {
+      if (!active.has(id)) {
+        this.env.scene.remove(entry.group);
+        this.projectileVisuals.delete(id);
+      }
+    }
+  }
+
+  private syncSmokeClouds(snaps: SmokeCloudSnapshot[]): void {
+    const active = new Set<string>();
+    for (const cl of snaps) {
+      active.add(cl.id);
+      if (!this.activeCloudIds.has(cl.id)) {
+        this.activeCloudIds.add(cl.id);
+        const durationSec = Math.max(1, cl.remainingRatio * (GAME_CONSTANTS.SMOKE_CLOUD_MS / 1000));
+        this.particles.spawnSmokeCloud(cl.x, cl.y, cl.z, cl.radius, durationSec);
+      }
+    }
+    for (const id of Array.from(this.activeCloudIds)) {
+      if (!active.has(id)) this.activeCloudIds.delete(id);
     }
   }
 
@@ -1038,11 +1196,15 @@ export class BattleCrabsEngine {
             ? 'pirate pistol'
             : ev.weapon === 'knife'
             ? 'small knife'
+            : ev.weapon === 'coconut'
+            ? 'coconut bomb'
+            : ev.weapon === 'kraken'
+            ? 'the Kraken'
             : 'diving seagull';
         if (ev.victimIsPlayer) {
           this.callbacks.onFeedEvent(
             `${ev.killerName} wasted ${ev.victimName ?? 'a player'} (${weaponWord}${ev.headshot ? ' HEADSHOT' : ''})${
-              ev.weapon === 'seagull' ? '' : ' +5'
+              ev.points ? ` +${ev.points}` : ''
             }`,
             'player'
           );
@@ -1067,11 +1229,18 @@ export class BattleCrabsEngine {
           }
         } else if (isSelfKiller) {
           this.callbacks.onFeedEvent(
-            ev.headshot
-              ? 'HEADSHOT! Destroyed an innocent beach crab (+1)'
-              : 'Destroyed an innocent beach crab (+1)',
+            ev.golden
+              ? `👑 GOLDEN CRAB CAUGHT! (+${ev.points ?? 15})`
+              : ev.headshot
+                ? `HEADSHOT! Destroyed an innocent beach crab (+${ev.points ?? 1})`
+                : `Destroyed an innocent beach crab (+${ev.points ?? 1})`,
             'npc'
           );
+          if (ev.golden) {
+            this.particles.spawnConfetti(ev.x, ev.y, ev.z, 70);
+            this.sound.playGoldenChime();
+            this.callbacks.onBigBanner('GOLDEN CRAB!', `+${ev.points ?? 15} points — bury the evidence!`, 'victory');
+          }
           if (ev.headshot) {
             this.callbacks.onBigBanner('HEADSHOT!', 'One shot, one crab. Bury the evidence!', 'victory');
           }
@@ -1131,6 +1300,186 @@ export class BattleCrabsEngine {
             'SHOTGUN FOUND!',
             '3 shells · Devastating close-range 1-hit KO!',
             'victory'
+          );
+        }
+        break;
+      }
+
+
+      case 'throw': {
+        if (ev.crabId !== this.playerId) {
+          const d = distToPlayer(ev.x, ev.z);
+          if (d < 30) this.sound.playThrowWhoosh();
+        }
+        break;
+      }
+
+      case 'smoke_cloud': {
+        // Visual cloud itself is spawned from the snapshot sync (so late
+        // joiners see it too); here just the hiss.
+        const d = distToPlayer(ev.x, ev.z);
+        if (d < 45) this.sound.playSmokeHiss(Math.max(0.1, 1 - d / 45));
+        break;
+      }
+
+      case 'explosion': {
+        this.particles.spawnExplosion(ev.x, ev.y, ev.z, ev.radius);
+        const d = distToPlayer(ev.x, ev.z);
+        this.sound.playExplosion(Math.max(0.08, 1 - d / 80));
+        if (d < ev.radius + 6) {
+          this.camShake = Math.min(0.9, this.camShake + 0.75 * (1 - d / (ev.radius + 6)));
+        }
+        // Blast knockback shove for the local player.
+        if (this.selfState?.alive && d < ev.radius && d > 0.01) {
+          const power = GAME_CONSTANTS.COCONUT_KNOCKBACK * (1 - d / ev.radius);
+          this.knockVx += ((this.px - ev.x) / d) * power;
+          this.knockVz += ((this.pz - ev.z) / d) * power;
+          this.vy = Math.max(this.vy, 5.5 * (1 - d / ev.radius));
+          this.grounded = false;
+        }
+        break;
+      }
+
+      case 'coconut_picked': {
+        this.particles.spawnGoldenBurst(ev.x, ev.y, ev.z);
+        if (ev.crabId === this.playerId) {
+          this.sound.playTreasureChime();
+          this.callbacks.onBigBanner(
+            '🥥 COCONUT BOMB!',
+            'Press [H] to throw · 1.6s fuse · huge knockback. Mind your own shell!',
+            'victory'
+          );
+        }
+        break;
+      }
+
+      case 'streak': {
+        const names: Record<number, string> = {
+          2: 'DOUBLE KILL!', 3: 'TRIPLE KILL!', 4: 'QUAD KILL!', 5: 'RAMPAGE!',
+        };
+        const title = names[Math.min(5, ev.streak)] ?? 'RAMPAGE!';
+        if (ev.crabId === this.playerId) {
+          this.sound.playStreak(ev.streak);
+          this.callbacks.onBigBanner(
+            ev.headshot ? `🎯 ${title}` : title,
+            `${ev.streak} kills chained! Bonus points on player kills.`,
+            'victory'
+          );
+        } else {
+          this.callbacks.onFeedEvent(`${ev.killerName} is on a ${ev.streak} kill streak!`, 'player');
+        }
+        break;
+      }
+
+      case 'round_end': {
+        this.sound.playFanfare();
+        const winnerCrab = ev.winnerId ? this.crabs.get(ev.winnerId) : null;
+        if (winnerCrab) {
+          this.particles.spawnConfetti(
+            winnerCrab.root.position.x, winnerCrab.root.position.y + 1,
+            winnerCrab.root.position.z, 110
+          );
+        }
+        if (ev.winnerId === this.playerId) {
+          this.callbacks.onBigBanner('👑 KING CRAB!', 'You won the round! Golden shell next round.', 'victory');
+        }
+        this.callbacks.onRoundEnd(ev.winnerName, ev.standings, ev.roundNumber);
+        break;
+      }
+
+      case 'round_start': {
+        const mut = MUTATORS.find((m) => m.id === ev.mutator);
+        this.callbacks.onBigBanner(
+          `ROUND ${ev.roundNumber}`,
+          `${mut ? `${mut.name} — ${mut.desc}` : ''}${ev.kingName ? ` · 👑 ${ev.kingName} reigns` : ''}`,
+          'stealth'
+        );
+        break;
+      }
+
+      case 'golden_spawn': {
+        this.sound.playGoldenChime();
+        this.callbacks.onBigBanner(
+          '👑 GOLDEN CRAB SPOTTED!',
+          'Catch it for +15 points before it escapes!',
+          'victory'
+        );
+        break;
+      }
+
+      case 'taunt': {
+        const d = distToPlayer(ev.x, ev.z);
+        if (d <= GAME_CONSTANTS.TAUNT_RADIUS) {
+          this.tauntBubbles.set(ev.crabId, {
+            text: TAUNTS[Math.max(0, Math.min(TAUNTS.length - 1, ev.tauntIdx))],
+            until: performance.now() + 2400,
+          });
+          const crab = this.crabs.get(ev.crabId);
+          crab?.setChatText(TAUNTS[ev.tauntIdx] ?? '');
+          this.sound.playTauntSqueak(ev.tauntIdx, Math.max(0.1, 1 - d / GAME_CONSTANTS.TAUNT_RADIUS));
+        }
+        break;
+      }
+
+
+      case 'kraken_warn': {
+        const kraken = new KrakenVisual(ev.x, ev.z);
+        // Tentacle emerges seaward: knock direction is toward shore, which
+        // we approximate from island center until the strike event lands.
+        const len = Math.hypot(ev.x, ev.z) || 1;
+        kraken.setKnockDirection(-ev.x / len, -ev.z / len);
+        this.env.scene.add(kraken.group);
+        this.krakenVisuals.push(kraken);
+        this.pendingKraken = kraken;
+        const d = distToPlayer(ev.x, ev.z);
+        this.sound.playKrakenRumble(Math.max(0.15, 1 - d / 70));
+        this.particles.spawnWaterSplash(ev.x, 0.05, ev.z, 10);
+        this.particles.spawnWaterRipple(ev.x, ev.z);
+        if (ev.targetId === this.playerId) {
+          this.callbacks.onBigBanner(
+            '🐙 SOMETHING STIRS BELOW…',
+            'GET OUT OF THE WATER!',
+            'danger'
+          );
+          this.camShake = Math.min(0.5, this.camShake + 0.3);
+        }
+        break;
+      }
+
+      case 'kraken_strike': {
+        const kraken = this.pendingKraken ?? new KrakenVisual(ev.x, ev.z);
+        if (!this.pendingKraken) {
+          this.env.scene.add(kraken.group);
+          this.krakenVisuals.push(kraken);
+        }
+        this.pendingKraken = null;
+        kraken.setKnockDirection(ev.knockDirX, ev.knockDirZ);
+        kraken.beginStrike();
+        const d = distToPlayer(ev.x, ev.z);
+        // Splash lands with the tentacle slap (~0.5s into the animation).
+        window.setTimeout(() => {
+          this.particles.spawnWaterSplash(ev.x, 0.05, ev.z, 26);
+          this.particles.spawnWaterRipple(ev.x, ev.z);
+          this.particles.spawnWaterRipple(ev.x + ev.knockDirX * 2, ev.z + ev.knockDirZ * 2);
+          this.sound.playKrakenSlap(Math.max(0.1, 1 - d / 75));
+          if (d < 22) this.camShake = Math.min(0.85, this.camShake + 0.55 * (1 - d / 22));
+        }, 480);
+        if (ev.hit && ev.targetId === this.playerId && this.selfState?.alive) {
+          // Kicked toward shore, out of the water.
+          this.knockVx += ev.knockDirX * ev.knockPower;
+          this.knockVz += ev.knockDirZ * ev.knockPower;
+          this.vy = Math.max(this.vy, 7.5);
+          this.grounded = false;
+          this.callbacks.onBigBanner(
+            '🐙 THE KRAKEN!',
+            '-50 HP and kicked onto the sand. The sea is not a hiding spot.',
+            'danger'
+          );
+        } else if (!ev.hit && ev.targetId === this.playerId) {
+          this.callbacks.onBigBanner(
+            '🐙 KRAKEN DODGED!',
+            'It slapped empty water. Stay on the sand a while.',
+            'stealth'
           );
         }
         break;
@@ -1484,7 +1833,11 @@ export class BattleCrabsEngine {
       killedByWeapon: this.killedByWeapon,
       nearAmmoBox: this.findNearestAmmoBox() !== null,
       nearShotgun: this.isNearShotgun(),
+      nearCoconut: this.isNearCoconut(),
       nearCigPack: this.findNearestCigPack() !== null,
+      round: this.roundState,
+      mutatorName: MUTATORS.find((m) => m.id === this.roundState?.mutator)?.name ?? '',
+      mutatorDesc: MUTATORS.find((m) => m.id === this.roundState?.mutator)?.desc ?? '',
       crouchedInCover: this.crouchCover,
       isAiming: this.isAiming,
       staminaRatio: this.stamina / GAME_CONSTANTS.STAMINA_MAX,
@@ -1539,6 +1892,12 @@ export class BattleCrabsEngine {
       this.callbacks.onSeagullThreat(false, 0, false);
     }
 
+    if (this.coconutVisual) {
+      const pulse = 0.92 + Math.sin(timeSec * 4.6) * 0.1;
+      this.coconutVisual.ring.scale.setScalar(pulse);
+      this.coconutVisual.group.rotation.y = timeSec * 1.4;
+    }
+
     // Pulse ammo box rings & spin the special island Shotgun pickup!
     for (const entry of this.ammoBoxVisuals.values()) {
       const pulse = 0.94 + Math.sin(timeSec * 3.0) * 0.08;
@@ -1588,6 +1947,10 @@ export class BattleCrabsEngine {
           // Occasional lazy puff from the lit cigarette during the buff.
           this.particles.spawnSmokePuff(gx, crab.root.position.y + 0.95 * crab.scale, gz, 1);
         }
+        if (crab.isGolden) {
+          this.particles.spawnSparkle(gx, crab.root.position.y, gz);
+          this.particles.spawnSparkle(gx, crab.root.position.y, gz);
+        }
         if (crab.state === 'bury_gun') {
           this.particles.spawnSandPuff(gx, groundY, gz, 2, 0.85);
         } else if (isLocal && this.isSprinting) {
@@ -1621,6 +1984,16 @@ export class BattleCrabsEngine {
             this.particles.spawnBloodPool(gx, gz);
           }
         }
+      }
+    }
+
+    for (let i = this.krakenVisuals.length - 1; i >= 0; i--) {
+      const kraken = this.krakenVisuals[i];
+      if (kraken.update(dt, timeSec)) {
+        this.env.scene.remove(kraken.group);
+        kraken.dispose();
+        this.krakenVisuals.splice(i, 1);
+        if (this.pendingKraken === kraken) this.pendingKraken = null;
       }
     }
 

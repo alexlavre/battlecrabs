@@ -497,4 +497,222 @@ export class SoundManager {
       });
     }
   }
+
+  /** Coconut bomb explosion: deep boom + crackle tail. */
+  public playExplosion(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.08, Math.min(1, volume));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(3200, now);
+    filter.frequency.exponentialRampToValueAtTime(90, now + 0.9);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.95 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.12 * v, now + 0.35);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 1.05);
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(120, now);
+    osc.frequency.exponentialRampToValueAtTime(24, now + 0.6);
+    og.gain.setValueAtTime(0.9 * v, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.72);
+  }
+
+  /** Smoke bomb hiss. */
+  public playSmokeHiss(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.05, Math.min(0.5, volume * 0.4));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 3800;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(v, now + 0.15);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+    noise.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 1.7);
+  }
+
+  public playThrowWhoosh(): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(600, now);
+    filter.frequency.exponentialRampToValueAtTime(1800, now + 0.18);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.16, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    noise.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.24);
+  }
+
+  /** Killstreak fanfare; pitch climbs with the streak. */
+  public playStreak(streak: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const base = 523.25 * Math.pow(1.122, Math.min(6, streak - 2));
+    [1, 1.25, 1.5, 2].forEach((mult, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'square';
+      const t = now + i * 0.07;
+      osc.frequency.setValueAtTime(base * mult, t);
+      g.gain.setValueAtTime(0.11, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.24);
+    });
+  }
+
+  /** Round-end / King Crab fanfare. */
+  public playFanfare(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [392, 523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5];
+    notes.forEach((f, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.13;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.2, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.42);
+    });
+  }
+
+  public playCountdownTick(final: boolean): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(final ? 1320 : 880, now);
+    g.gain.setValueAtTime(0.18, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (final ? 0.4 : 0.12));
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.42);
+  }
+
+  /** Golden crab sparkle chime. */
+  public playGoldenChime(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [1318.5, 1568, 2093].forEach((f, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.09;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.52);
+    });
+  }
+
+  /** Proximity taunt squeak; each taunt has its own pitch contour. */
+  public playTauntSqueak(idx: number, volume = 1): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.04, Math.min(0.3, volume * 0.26));
+    const contours: Array<[number, number, number]> = [
+      [900, 1400, 700],
+      [1200, 800, 1600],
+      [700, 1100, 1500],
+      [1500, 1100, 1900],
+    ];
+    const [f0, f1, f2] = contours[Math.max(0, Math.min(3, idx))];
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1600;
+    bp.Q.value = 2.2;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.linearRampToValueAtTime(f1, now + 0.09);
+    osc.frequency.linearRampToValueAtTime(f2, now + 0.18);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(v, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(bp); bp.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.24);
+  }
+
+  /** Kraken warning rumble: sub-bass swell + bubbling. */
+  public playKrakenRumble(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.1, Math.min(1, volume));
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(38, now);
+    osc.frequency.linearRampToValueAtTime(64, now + 0.85);
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.55 * v, now + 0.6);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 1.1);
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(220, now);
+    filter.frequency.linearRampToValueAtTime(720, now + 0.85);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.3 * v, now + 0.7);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 1.05);
+  }
+
+  /** Tentacle slap: huge wet splash + deep thump. */
+  public playKrakenSlap(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.08, Math.min(1, volume));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(180, now + 0.7);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.85 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.9);
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(96, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 0.5);
+    og.gain.setValueAtTime(0.8 * v, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.62);
+  }
 }

@@ -28,6 +28,7 @@ export interface NpcCrab {
   chatText?: string;
   chatUntil: number;
   respawnAt: number;
+  golden?: boolean;
 }
 
 function randomId(): string {
@@ -197,7 +198,55 @@ export class NpcManager {
     return alive[Math.floor(Math.random() * alive.length)];
   }
 
-  public update(dt: number, now: number): void {
+  /** Golden crab event: one fast, shiny NPC that flees players. */
+  public spawnGolden(): NpcCrab {
+    const npc = this.spawnNpc(false);
+    npc.golden = true;
+    npc.scale = 1.12;
+    npc.speed = GAME_CONSTANTS.GOLDEN_SPEED;
+    npc.state = 'walk';
+    this.npcList.push(npc);
+    return npc;
+  }
+
+  public removeGolden(id: string): void {
+    this.npcs.delete(id);
+    this.npcList = this.npcList.filter((n) => n.id !== id);
+  }
+
+  /** Coconut blast stampede: everyone in radius sprints directly away. */
+  public triggerStampede(originX: number, originZ: number, radius: number, now: number): void {
+    const rSq = radius * radius;
+    for (const npc of this.npcs.values()) {
+      if (npc.state === 'dead') continue;
+      const dx = npc.x - originX;
+      const dz = npc.z - originZ;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > rSq) continue;
+      if (npc.talkPartnerId) {
+        const partner = this.npcs.get(npc.talkPartnerId);
+        if (partner && partner.talkPartnerId === npc.id) partner.talkPartnerId = null;
+        npc.talkPartnerId = null;
+      }
+      const away = Math.atan2(dz, dx) + randomRange(-0.35, 0.35);
+      npc.state = 'panic';
+      npc.panicUntil = now + GAME_CONSTANTS.PANIC_DURATION_MS + 1200;
+      npc.speed = GAME_CONSTANTS.NPC_PANIC_SPEED * randomRange(1.05, 1.35);
+      npc.targetX = npc.x + Math.cos(away) * randomRange(16, 26);
+      npc.targetZ = npc.z + Math.sin(away) * randomRange(16, 26);
+      npc.stateTimer = randomRange(0.7, 1.1);
+      if (Math.random() < 0.4) {
+        npc.chatText = CRAB_PANIC_LINES[Math.floor(Math.random() * CRAB_PANIC_LINES.length)];
+        npc.chatUntil = now + 2200;
+      }
+    }
+  }
+
+  public update(
+    dt: number,
+    now: number,
+    playerPositions: Array<{ x: number; z: number }> = []
+  ): void {
     const npcList = this.npcList;
 
     for (const npc of npcList) {
@@ -206,6 +255,7 @@ export class NpcManager {
       }
 
       if (npc.state === 'dead') {
+        if (npc.golden) continue; // gameServer removes it after the kill
         if (now >= npc.respawnAt) {
           const pos = findSafeBeachSpawn();
           npc.x = pos.x;
@@ -225,6 +275,46 @@ export class NpcManager {
       // Slowly regenerate NPC HP after 18s out of combat so HP bars linger realistically
       if (npc.hp < npc.maxHp && now - npc.lastDamagedAt > 18000) {
         npc.hp = Math.min(npc.maxHp, npc.hp + 4 * dt);
+      }
+
+      if (npc.golden) {
+        // Golden crab: sprint away from the nearest player, zig-zagging.
+        let nearest: { x: number; z: number } | null = null;
+        let nearestSq = Infinity;
+        for (const pp of playerPositions) {
+          const dx = npc.x - pp.x;
+          const dz = npc.z - pp.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < nearestSq) {
+            nearestSq = dSq;
+            nearest = pp;
+          }
+        }
+        npc.stateTimer -= dt;
+        if (npc.stateTimer <= 0) {
+          npc.stateTimer = randomRange(0.5, 0.9);
+          const flee =
+            nearest && nearestSq < 38 * 38
+              ? Math.atan2(npc.z - nearest.z, npc.x - nearest.x) + randomRange(-0.7, 0.7)
+              : Math.random() * Math.PI * 2;
+          npc.targetX = npc.x + Math.cos(flee) * 20;
+          npc.targetZ = npc.z + Math.sin(flee) * 20;
+        }
+        const dx = npc.targetX - npc.x;
+        const dz = npc.targetZ - npc.z;
+        const dist = Math.hypot(dx, dz) || 1;
+        npc.state = 'panic';
+        npc.speed = GAME_CONSTANTS.GOLDEN_SPEED;
+        npc.rotY = lerpAngle(npc.rotY, Math.atan2(dx, dz), Math.min(1, dt * 10));
+        const resolved = resolveWorldBoundsAndCollisions(
+          npc.x + (dx / dist) * npc.speed * dt,
+          npc.z + (dz / dist) * npc.speed * dt,
+          GAME_CONSTANTS.CRAB_BASE_RADIUS * npc.scale
+        );
+        npc.x = resolved.x;
+        npc.z = resolved.z;
+        npc.y = getTerrainHeight(npc.x, npc.z);
+        continue;
       }
 
       npc.stateTimer -= dt;
@@ -398,7 +488,7 @@ export class NpcManager {
       // weaponIdx 0 = hidden, buryProgress 0: NPCs never carry guns.
       const wire: CrabWire = [
         npc.id, round2(npc.x), round2(npc.y), round2(npc.z), round2(npc.rotY),
-        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0, 0, // flags: NPCs never smoke
+        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0, npc.golden ? 4 : 0, // flags bit2: golden
       ];
       if (npc.chatText) wire.push(npc.chatText);
       out.push(wire);

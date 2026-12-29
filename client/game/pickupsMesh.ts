@@ -212,3 +212,68 @@ export function buildCigarettePackVisual(): THREE.Group {
   }
   return group;
 }
+
+const coconutMat = createStylizedMaterial(0x6b4423, { roughness: 0.85 });
+const coconutDarkMat = createStylizedMaterial(0x3d2712, { roughness: 0.9 });
+const fuseMat = createStylizedMaterial(0xd9c9a3, { roughness: 0.95 });
+
+/** Coconut bomb pickup / projectile model: brown nut, three eyes, fuse. */
+export function buildCoconutVisual(scale = 1): THREE.Group {
+  const g = new THREE.Group();
+  const nut = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 10), coconutMat);
+  nut.scale.set(1, 0.92, 1);
+  nut.castShadow = true;
+  g.add(nut);
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI * 2;
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.075, 7, 6), coconutDarkMat);
+    eye.position.set(Math.cos(a) * 0.2, 0.3, Math.sin(a) * 0.2);
+    g.add(eye);
+  }
+  const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.34, 6), fuseMat);
+  fuse.position.set(0.08, 0.48, 0);
+  fuse.rotation.z = -0.4;
+  g.add(fuse);
+  g.scale.setScalar(scale);
+  return g;
+}
+
+export function buildCoconutPickupVisual(): { group: THREE.Group; ring: THREE.Mesh } {
+  const group = new THREE.Group();
+  const nut = buildCoconutVisual(1.35);
+  nut.position.y = 0.55;
+  group.add(nut);
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xff9b35, transparent: true, opacity: 0.65,
+    side: THREE.DoubleSide, depthWrite: false,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.25, 26), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.07;
+  group.add(ring);
+  const glow = new THREE.PointLight(0xff9b35, 2.6, 8);
+  glow.position.y = 1.0;
+  group.add(glow);
+  return { group, ring };
+}
+
+/** Smoke bomb canister projectile model. */
+export function buildSmokeBombVisual(): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.2, 0.2, 0.55, 10),
+    createStylizedMaterial(0x4a5560, { roughness: 0.45, metalness: 0.6 })
+  );
+  body.castShadow = true;
+  const band = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.215, 0.215, 0.14, 10),
+    createStylizedMaterial(0xf6c445, { roughness: 0.5 })
+  );
+  const pin = new THREE.Mesh(
+    new THREE.TorusGeometry(0.12, 0.03, 6, 12),
+    createStylizedMaterial(0xcbd6e0, { roughness: 0.3, metalness: 0.8 })
+  );
+  pin.position.y = 0.36;
+  g.add(body, band, pin);
+  return g;
+}

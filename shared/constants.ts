@@ -126,7 +126,120 @@ export const GAME_CONSTANTS = {
   NPC_KILL_POINTS: 1,
 
   CHAT_BUBBLE_DURATION_MS: 4200,
+
+  // ---- Arcade mega-pass -------------------------------------------------
+  // Throwables. [G] smoke bomb, [H] coconut bomb (grenade).
+  SMOKE_BOMB_START: 1,
+  SMOKE_BOMB_MAX: 3,
+  SMOKE_CLOUD_RADIUS: 6.5,
+  SMOKE_CLOUD_MS: 7500,
+  THROW_COOLDOWN_MS: 800,
+  THROW_SPEED: 16.5,
+  THROW_UP_BOOST: 5.6,
+  COCONUT_PICKUP_RANGE: 3.2,
+  COCONUT_RESPAWN_MS: 45000,
+  COCONUT_FUSE_MS: 1600, // after landing (direct crab impact = instant)
+  COCONUT_RADIUS: 7.5,
+  COCONUT_MAX_DAMAGE: 92, // at blast center, falls off to COCONUT_MIN_DAMAGE
+  COCONUT_MIN_DAMAGE: 14,
+  COCONUT_KNOCKBACK: 17,
+
+  // Rounds + King Crab. Env overrides for tests: ROUND_MS, INTERMISSION_MS.
+  ROUND_MS: 5 * 60 * 1000,
+  INTERMISSION_MS: 8000,
+  ROUND_COUNTDOWN_MS: 10000, // last-10s HUD countdown + ticks
+
+  // Killstreaks: kills chained within the window; bonus points on player
+  // kills only (NPC kills chain the streak but pay no bonus).
+  STREAK_WINDOW_MS: 12000, // 3.2s respawn + repositioning eats an 8s window
+  STREAK_BONUS_CAP: 5,
+
+  // Wanted level: witnessed player kills add stars (cap 5). Heat decays
+  // 1 star / 20s, or 1 star / 8s while the gun is hidden.
+  WANTED_MAX_STARS: 5,
+  WANTED_WITNESS_PLAYER_RADIUS: 30,
+  WANTED_WITNESS_NPC_RADIUS: 18,
+  WANTED_WITNESS_NPC_COUNT: 3,
+  WANTED_DECAY_MS_PER_STAR: 20000,
+  WANTED_DECAY_HIDDEN_MS_PER_STAR: 8000,
+  WANTED_NAMEPLATE_THROUGH_WALLS_STARS: 3,
+
+  // Golden crab event. Env override for tests: GOLDEN_INTERVAL_MS.
+  GOLDEN_INTERVAL_MIN_MS: 180000,
+  GOLDEN_INTERVAL_MAX_MS: 240000,
+  GOLDEN_LIFETIME_MS: 45000,
+  GOLDEN_KILL_POINTS: 15,
+  GOLDEN_SPEED: 8.6,
+
+  // Taunts [1-4]: proximity squeaks + speech bubble.
+  // Easter egg: the Kraken. Continuous time in water (wading movement
+  // still counts; leaving resets) beyond 5s summons a tentacle slap:
+  // 0.9s warning (bubbles/shadow/rumble — reaching sand dodges it), then
+  // -50 HP and a knockback kick toward shore. No help-text mention.
+  KRAKEN_WATER_MS: 5000,
+  KRAKEN_WARN_MS: 900,
+  KRAKEN_DAMAGE: 50,
+  KRAKEN_KNOCKBACK: 15,
+  KRAKEN_DEPTH: -0.25, // terrain height below this counts as "in the water"
+  KRAKEN_PLAYER_COOLDOWN_MS: 20000,
+  KRAKEN_GLOBAL_COOLDOWN_MS: 6000,
+
+  TAUNT_COOLDOWN_MS: 2500,
+  TAUNT_RADIUS: 38,
 } as const;
+
+// Daily mutators (server picks deterministically by UTC date; override with
+// server env MUTATOR=<id> or client URL ?mutator=<id> for testing — the URL
+// form is forwarded on join and only honored if the server has no env set
+// and the round has not started scoring yet... simpler: env wins, else the
+// first joiner's ?mutator= wins for the server's lifetime).
+export const MUTATORS = [
+  { id: 'seagull_storm', name: '🦅 SEAGULL STORM', desc: 'Seagulls dive twice as often and hunt players harder.' },
+  { id: 'double_points', name: '✨ DOUBLE POINTS', desc: 'Every point counts double this round.' },
+  { id: 'shotgun_island', name: '💥 SHOTGUN ISLAND', desc: 'Everyone spawns with a blunderbuss. Shotgun respawns fast.' },
+  { id: 'fog', name: '🌫️ FOG', desc: 'Sea fog rolls in. Trust your ears, not your eyes.' },
+  { id: 'golden_hour', name: '👑 GOLDEN HOUR', desc: 'Golden crabs appear far more often. Catch them!' },
+  { id: 'smoke_party', name: '💨 SMOKE PARTY', desc: 'Unlimited smoke bombs. Nobody sees anything.' },
+] as const;
+export type MutatorId = (typeof MUTATORS)[number]['id'];
+
+// Unlockable cosmetics. Lifetime points are tracked client-side in
+// localStorage (cosmetics are client-trusted; server only sanitizes enums).
+// Index 0 = default. King Crab gold + crown overrides both.
+export const SHELL_COLORS = [
+  { name: 'Crimson', color: 0xd45238, unlockAt: 0 },
+  { name: 'Ocean', color: 0x2e7fc2, unlockAt: 50 },
+  { name: 'Jade', color: 0x2fa36b, unlockAt: 150 },
+  { name: 'Violet', color: 0x7d4fc9, unlockAt: 300 },
+  { name: 'Bubblegum', color: 0xe56aa7, unlockAt: 500 },
+  { name: 'Midnight', color: 0x2b2f3a, unlockAt: 800 },
+  { name: 'Ivory', color: 0xe8e0cc, unlockAt: 1200 },
+  { name: 'Ember', color: 0xff7a26, unlockAt: 2000 },
+] as const;
+
+export const HATS = [
+  { name: 'None', icon: '—', unlockAt: 0 },
+  { name: 'Party Hat', icon: '🎉', unlockAt: 75 },
+  { name: 'Sunglasses', icon: '🕶️', unlockAt: 200 },
+  { name: 'Pirate Hat', icon: '🏴‍☠️', unlockAt: 400 },
+  { name: 'Halo', icon: '😇', unlockAt: 700 },
+  { name: 'Crown', icon: '👑', unlockAt: 1500 },
+] as const;
+
+// Proximity taunts [1-4]. Squeak pitch rises with index.
+export const TAUNTS = [
+  'Nice try!',
+  'Too slow, sideways!',
+  'King of the beach!',
+  'Come get some!',
+] as const;
+
+export const WANTED_SCREAMS = [
+  "HE'S GOT A GUN!!",
+  'THAT ONE! THE MURDERER!',
+  'RUN! IT KILLS!',
+  'SEAGULLS, GET HIM!',
+] as const;
 
 /**
  * 10 everyday thoughts a beach crab naturally has.

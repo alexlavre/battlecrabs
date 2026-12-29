@@ -32,7 +32,8 @@ export type HitZone = 'head' | 'body' | 'limb';
 // tuple layout only needs to stay in sync within this file.
 //
 // CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, flags, chatText?]
-// flags bit 0: cigarette-buffed (easter egg; cigarette visible in claw).
+// flags: bit0 cigarette-buffed, bit1 King Crab, bit2 golden crab,
+// bits3-5 wanted stars (0-5), bits6-8 shell color idx, bits9-11 hat idx.
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
@@ -53,6 +54,20 @@ export type SeagullWire = [string, number, number, number, number, number, numbe
 export type AmmoBoxWire = [string, number, number, number, number];
 // [id, name, playerKills, npcKills, score, alive(0|1)]
 export type LeaderboardWire = [string, string, number, number, number, number];
+// [id, kindIdx(0=smoke bomb,1=coconut), x, y, z] — airborne/landed throwables
+export type ProjectileWire = [string, number, number, number, number];
+// [id, x, y, z, radius, remainingRatio] — active smoke clouds
+export type SmokeCloudWire = [string, number, number, number, number, number];
+// [id, name] — player roster, sent only when it changes (nameplates)
+export type RosterWire = [string, string];
+
+export interface RoundState {
+  phase: 'playing' | 'intermission';
+  roundNumber: number;
+  endsInMs: number;
+  kingId: string | null;
+  mutator: string; // MutatorId from shared/constants
+}
 
 export function crabStateIndex(state: CrabActionState): number {
   return CRAB_STATE_ORDER.indexOf(state);
@@ -70,6 +85,11 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     weapon: WEAPON_STATE_ORDER[c[8]] ?? 'hidden',
     buryProgress: c[9],
     smokeBuffed: ((c[10] ?? 0) & 1) === 1,
+    isKing: ((c[10] ?? 0) & 2) === 2,
+    isGolden: ((c[10] ?? 0) & 4) === 4,
+    wantedStars: ((c[10] ?? 0) >> 3) & 7,
+    shellIdx: ((c[10] ?? 0) >> 6) & 7,
+    hatIdx: ((c[10] ?? 0) >> 9) & 7,
     chatText: c[11],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
@@ -90,6 +110,15 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
         id: e[0], name: e[1], playerKills: e[2], npcKills: e[3], score: e[4], alive: e[5] === 1,
       }))
     : undefined;
+  const projectiles: ProjectileSnapshot[] = ((raw.projectiles ?? []) as ProjectileWire[]).map(
+    (pr) => ({ id: pr[0], kind: pr[1] === 1 ? 'coconut' : 'smoke', x: pr[2], y: pr[3], z: pr[4] })
+  );
+  const smokeClouds: SmokeCloudSnapshot[] = ((raw.smokeClouds ?? []) as SmokeCloudWire[]).map(
+    (cl) => ({ id: cl[0], x: cl[1], y: cl[2], z: cl[3], radius: cl[4], remainingRatio: cl[5] })
+  );
+  const roster: RosterEntry[] | undefined = raw.roster
+    ? (raw.roster as RosterWire[]).map((r) => ({ id: r[0], name: r[1] }))
+    : undefined;
   return {
     type: 'snapshot',
     serverTime: raw.serverTime,
@@ -98,6 +127,11 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     ammoBoxes,
     cigarettePacks,
     shotgunPickup: raw.shotgunPickup ?? null,
+    coconutPickup: raw.coconutPickup ?? null,
+    projectiles,
+    smokeClouds,
+    round: raw.round,
+    roster: roster as RosterEntry[],
     self: raw.self,
     leaderboard: leaderboard as LeaderboardEntry[],
     onlinePlayers: raw.onlinePlayers,
@@ -121,6 +155,11 @@ export interface CrabSnapshot {
   buryProgress: number;
   /** Easter-egg cigarette buff active: cigarette visible in the claw. */
   smokeBuffed: boolean;
+  isKing: boolean;
+  isGolden: boolean;
+  wantedStars: number;
+  shellIdx: number;
+  hatIdx: number;
   chatText?: string;
 }
 
@@ -163,6 +202,28 @@ export interface CigarettePackSnapshot {
   available: boolean;
 }
 
+export interface ProjectileSnapshot {
+  id: string;
+  kind: 'smoke' | 'coconut';
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SmokeCloudSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  remainingRatio: number;
+}
+
+export interface RosterEntry {
+  id: string;
+  name: string;
+}
+
 export interface ShotgunPickupSnapshot {
   id: string;
   x: number;
@@ -194,6 +255,11 @@ export interface SelfPlayerState {
   score: number;
   playerKills: number;
   npcKills: number;
+  smokeBombs: number;
+  coconuts: number;
+  wantedStars: number;
+  streak: number;
+  isKing: boolean;
 }
 
 export interface ShotEvent {
@@ -224,7 +290,7 @@ export interface HitEvent {
   victimId: string;
   victimIsPlayer: boolean;
   attackerId: string;
-  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull';
+  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken';
   damage: number;
   hpRemaining: number;
   x: number;
@@ -248,7 +314,13 @@ export interface KillEvent {
   victimScale: number;
   killerId: string;
   killerName: string;
-  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull';
+  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken';
+  /** Points awarded for this kill (incl. streak bonus / mutator). */
+  points?: number;
+  /** Killer's current killstreak after this kill. */
+  streak?: number;
+  /** Victim was the golden crab. */
+  golden?: boolean;
   /** Killing blow struck the head zone. */
   headshot?: boolean;
   x: number;
@@ -309,6 +381,102 @@ export interface DodgeEvent {
   z: number;
 }
 
+export interface ThrowEvent {
+  type: 'throw';
+  crabId: string;
+  kind: 'smoke' | 'coconut';
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SmokeCloudEvent {
+  type: 'smoke_cloud';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+}
+
+export interface ExplosionEvent {
+  type: 'explosion';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  /** Knockback for the receiving client if it is in range (dir + power). */
+  knockDirX: number;
+  knockDirZ: number;
+  knockPower: number;
+}
+
+export interface CoconutPickedEvent {
+  type: 'coconut_picked';
+  crabId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface StreakEvent {
+  type: 'streak';
+  crabId: string;
+  killerName: string;
+  streak: number;
+  headshot: boolean;
+}
+
+export interface RoundEndEvent {
+  type: 'round_end';
+  roundNumber: number;
+  winnerId: string | null;
+  winnerName: string | null;
+  standings: LeaderboardEntry[];
+}
+
+export interface RoundStartEvent {
+  type: 'round_start';
+  roundNumber: number;
+  mutator: string;
+  kingId: string | null;
+  kingName: string | null;
+}
+
+export interface GoldenSpawnEvent {
+  type: 'golden_spawn';
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface TauntEvent {
+  type: 'taunt';
+  crabId: string;
+  tauntIdx: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface KrakenWarnEvent {
+  type: 'kraken_warn';
+  targetId: string;
+  x: number;
+  z: number;
+}
+
+export interface KrakenStrikeEvent {
+  type: 'kraken_strike';
+  targetId: string;
+  x: number;
+  z: number;
+  /** True if the slap connected (victim still in the water). */
+  hit: boolean;
+  knockDirX: number;
+  knockDirZ: number;
+  knockPower: number;
+}
+
 export type GameEffectEvent =
   | ShotEvent
   | SlashEvent
@@ -319,7 +487,18 @@ export type GameEffectEvent =
   | SmokeCompleteEvent
   | ShotgunPickedEvent
   | SeagullSwoopEvent
-  | DodgeEvent;
+  | DodgeEvent
+  | ThrowEvent
+  | SmokeCloudEvent
+  | ExplosionEvent
+  | CoconutPickedEvent
+  | StreakEvent
+  | RoundEndEvent
+  | RoundStartEvent
+  | GoldenSpawnEvent
+  | TauntEvent
+  | KrakenWarnEvent
+  | KrakenStrikeEvent;
 
 export type ServerMessage =
   | {
@@ -344,6 +523,11 @@ export type ServerMessage =
       ammoBoxes: AmmoBoxSnapshot[];
       cigarettePacks: CigarettePackSnapshot[];
       shotgunPickup: ShotgunPickupSnapshot | null;
+      coconutPickup: ShotgunPickupSnapshot | null;
+      projectiles: ProjectileSnapshot[];
+      smokeClouds: SmokeCloudSnapshot[];
+      round: RoundState;
+      roster: RosterEntry[];
       self?: SelfPlayerState;
       leaderboard: LeaderboardEntry[];
       onlinePlayers: number;
@@ -357,6 +541,23 @@ export type ClientMessage =
   | {
       type: 'join';
       name: string;
+      shellIdx?: number;
+      hatIdx?: number;
+      mutator?: string;
+    }
+  | {
+      type: 'throw';
+      kind: 'smoke' | 'coconut';
+      dirX: number;
+      dirY: number;
+      dirZ: number;
+    }
+  | {
+      type: 'pickup_coconut';
+    }
+  | {
+      type: 'taunt';
+      tauntIdx: number;
     }
   | {
       type: 'input';

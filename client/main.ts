@@ -1,4 +1,5 @@
 import './style.css';
+import { HATS, SHELL_COLORS } from '../shared/constants';
 import { BattleCrabsEngine, type HudUpdateData } from './game/engine';
 
 const container = document.getElementById('game-container')!;
@@ -42,6 +43,18 @@ const burySub = document.getElementById('bury-sub')!;
 const interactPrompt = document.getElementById('interact-prompt')!;
 const coverBadge = document.getElementById('cover-badge')!;
 const exposedWarning = document.getElementById('exposed-warning')!;
+
+const roundTimer = document.getElementById('round-timer')!;
+const mutatorPill = document.getElementById('mutator-pill')!;
+const wantedStarsEl = document.getElementById('wanted-stars')!;
+const smokeCountEl = document.getElementById('smoke-count')!;
+const coconutCountEl = document.getElementById('coconut-count')!;
+const streakChip = document.getElementById('streak-chip')!;
+const roundEndOverlay = document.getElementById('round-end-overlay')!;
+const roundEndTitle = document.getElementById('round-end-title')!;
+const roundEndSub = document.getElementById('round-end-sub')!;
+const roundEndStandings = document.getElementById('round-end-standings')!;
+let roundEndTimeout: number | null = null;
 
 const weaponIcon = document.getElementById('weapon-icon')!;
 const weaponStatus = document.getElementById('weapon-status')!;
@@ -108,6 +121,70 @@ const toggleHelp = () => {
   helpOverlay.classList.toggle('hidden');
 };
 
+
+// ---- Lifetime progression + unlockable cosmetics (localStorage) ---------
+const LS = {
+  lifetime: 'battlecrabs.lifetimePoints',
+  shell: 'battlecrabs.shellIdx',
+  hat: 'battlecrabs.hatIdx',
+  name: 'battlecrabs.nickname',
+};
+let lifetimePoints = Math.max(0, Number(localStorage.getItem(LS.lifetime)) || 0);
+let selectedShell = Math.min(SHELL_COLORS.length - 1, Math.max(0, Number(localStorage.getItem(LS.shell)) || 0));
+let selectedHat = Math.min(HATS.length - 1, Math.max(0, Number(localStorage.getItem(LS.hat)) || 0));
+if (lifetimePoints < SHELL_COLORS[selectedShell].unlockAt) selectedShell = 0;
+if (lifetimePoints < HATS[selectedHat].unlockAt) selectedHat = 0;
+let lastSeenScore = 0;
+
+function renderCosmeticsPicker(): void {
+  const lifetimeEl = document.getElementById('lifetime-points')!;
+  lifetimeEl.textContent = `⭐ ${lifetimePoints} lifetime pts`;
+  const shellPicker = document.getElementById('shell-picker')!;
+  shellPicker.innerHTML = SHELL_COLORS.map((sh, i) => {
+    const locked = lifetimePoints < sh.unlockAt;
+    const hex = '#' + sh.color.toString(16).padStart(6, '0');
+    return `<button type="button" class="shell-swatch ${i === selectedShell ? 'selected' : ''} ${locked ? 'locked' : ''}"
+      data-shell="${i}" title="${sh.name}${locked ? ` — unlock at ${sh.unlockAt} pts` : ''}"
+      style="background:${hex}">${locked ? '🔒' : ''}</button>`;
+  }).join('');
+  const hatPicker = document.getElementById('hat-picker')!;
+  hatPicker.innerHTML = HATS.map((hat, i) => {
+    const locked = lifetimePoints < hat.unlockAt;
+    return `<button type="button" class="hat-btn ${i === selectedHat ? 'selected' : ''} ${locked ? 'locked' : ''}"
+      data-hat="${i}" title="${hat.name}${locked ? ` — unlock at ${hat.unlockAt} pts` : ''}">${locked ? '🔒' : hat.icon}</button>`;
+  }).join('');
+  const nextShell = SHELL_COLORS.find((sh) => lifetimePoints < sh.unlockAt);
+  const nextHat = HATS.find((h) => lifetimePoints < h.unlockAt);
+  const note = document.getElementById('cosmetics-note')!;
+  const bits: string[] = [];
+  if (nextShell) bits.push(`${nextShell.name} shell at ${nextShell.unlockAt} pts`);
+  if (nextHat) bits.push(`${nextHat.name} at ${nextHat.unlockAt} pts`);
+  note.textContent = bits.length ? `Next unlocks: ${bits.join(' · ')}` : 'Everything unlocked. Fashion crab.';
+  shellPicker.querySelectorAll<HTMLButtonElement>('[data-shell]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.shell);
+      if (lifetimePoints >= SHELL_COLORS[i].unlockAt) {
+        selectedShell = i;
+        localStorage.setItem(LS.shell, String(i));
+        renderCosmeticsPicker();
+      }
+    });
+  });
+  hatPicker.querySelectorAll<HTMLButtonElement>('[data-hat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.hat);
+      if (lifetimePoints >= HATS[i].unlockAt) {
+        selectedHat = i;
+        localStorage.setItem(LS.hat, String(i));
+        renderCosmeticsPicker();
+      }
+    });
+  });
+}
+renderCosmeticsPicker();
+const savedName = localStorage.getItem(LS.name);
+if (savedName) nicknameInput.value = savedName;
+
 const engine = new BattleCrabsEngine(container, {
   onHudUpdate: (data) => renderHud(data),
   onFeedEvent: (text, highlight) => pushFeedEvent(text, highlight),
@@ -158,12 +235,32 @@ const engine = new BattleCrabsEngine(container, {
     }
   },
   onToggleHelp: toggleHelp,
+  onRoundEnd: (winnerName, standings, roundNumber) => {
+    roundEndTitle.textContent = winnerName ? `👑 ${winnerName}` : '👑 NO KING';
+    roundEndSub.textContent = winnerName
+      ? `KING CRAB of round ${roundNumber} — golden shell + crown next round!`
+      : `Round ${roundNumber} ended with no scorer. The throne sits empty.`;
+    const medals = ['🥇', '🥈', '🥉', '4.', '5.'];
+    roundEndStandings.innerHTML = standings.length
+      ? standings
+          .map(
+            (e, i) =>
+              `<div class="standings-row"><span>${medals[i] ?? ''}</span><span class="standings-name">${escapeHtml(e.name)}</span><span>${e.score} pts · ${e.playerKills}K</span></div>`
+          )
+          .join('')
+      : '<div class="standings-row"><span>No players scored.</span></div>';
+    roundEndOverlay.classList.remove('hidden');
+    if (roundEndTimeout !== null) clearTimeout(roundEndTimeout);
+    roundEndTimeout = window.setTimeout(() => roundEndOverlay.classList.add('hidden'), 7600);
+  },
 });
 
 joinForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const name = nicknameInput.value.trim() || `Crab${Math.floor(100 + Math.random() * 899)}`;
-  engine.joinGame(name);
+  localStorage.setItem(LS.name, name);
+  lastSeenScore = 0;
+  engine.joinGame(name, selectedShell, selectedHat);
   joinScreen.classList.add('hidden');
   hud.classList.remove('hidden');
   engine.requestPointerLock();
@@ -204,6 +301,27 @@ function renderHud(data: HudUpdateData): void {
   hudCounts.textContent = `${data.onlinePlayers}P · ${data.npcCount} Crabs`;
   crosshair.classList.toggle('aiming', data.isAiming);
 
+  // Round timer + mutator + wanted stars
+  if (data.round) {
+    const secs = Math.max(0, Math.ceil(data.round.endsInMs / 1000));
+    const mm = Math.floor(secs / 60);
+    const ss = String(secs % 60).padStart(2, '0');
+    roundTimer.textContent =
+      data.round.phase === 'intermission'
+        ? `👑 ${secs}s`
+        : `${mm}:${ss}`;
+    roundTimer.classList.toggle(
+      'urgent',
+      data.round.phase === 'playing' && data.round.endsInMs <= 10000
+    );
+    roundTimer.title = `Round ${data.round.roundNumber}`;
+  }
+  mutatorPill.classList.toggle('hidden', !data.mutatorName);
+  if (data.mutatorName) {
+    mutatorPill.textContent = data.mutatorName;
+    mutatorPill.title = data.mutatorDesc;
+  }
+
   // Slim Leaderboard
   if (data.leaderboard.length === 0) {
     leaderboardList.innerHTML = `<div class="lb-row"><span>—</span><span class="lb-name">Empty</span><span>0</span></div>`;
@@ -225,6 +343,24 @@ function renderHud(data: HudUpdateData): void {
 
   const self = data.self;
   if (!self) return;
+
+  // Lifetime progression: bank positive score deltas (rounds reset score).
+  if (self.score > lastSeenScore) {
+    lifetimePoints += self.score - lastSeenScore;
+    localStorage.setItem(LS.lifetime, String(lifetimePoints));
+  }
+  lastSeenScore = self.score;
+
+  wantedStarsEl.classList.toggle('hidden', self.wantedStars <= 0);
+  if (self.wantedStars > 0) {
+    wantedStarsEl.textContent = '★'.repeat(self.wantedStars) + '☆'.repeat(5 - self.wantedStars) + ' WANTED';
+  }
+  smokeCountEl.textContent = `💨 [G] ×${data.mutatorName.includes('SMOKE') ? '∞' : self.smokeBombs}`;
+  smokeCountEl.classList.toggle('empty', self.smokeBombs <= 0 && !data.mutatorName.includes('SMOKE'));
+  coconutCountEl.textContent = `🥥 [H] ×${self.coconuts}`;
+  coconutCountEl.classList.toggle('empty', self.coconuts <= 0);
+  streakChip.classList.toggle('hidden', self.streak < 2);
+  if (self.streak >= 2) streakChip.textContent = `🔥 ${self.streak} STREAK`;
 
   // Souls-style YOU DIED screen while dead; fades out on respawn
   if (!self.alive) {
@@ -356,6 +492,12 @@ function renderHud(data: HudUpdateData): void {
   if (self.alive && !showProgress && data.nearShotgun) {
     interactPrompt.className = 'interact-prompt shotgun-prompt';
     interactPrompt.innerHTML = 'SHOTGUN · Press <b>[E]</b> to grab (Close-Range 1-Hit KO)';
+  } else if (self.alive && !showProgress && data.nearCoconut) {
+    interactPrompt.className = 'interact-prompt shotgun-prompt';
+    interactPrompt.innerHTML =
+      self.coconuts >= 1
+        ? '🥥 Already carrying a coconut bomb · <b>[H]</b> to throw'
+        : '🥥 COCONUT BOMB · Press <b>[E]</b> to grab ([H] throws)';
   } else if (self.alive && !showProgress && data.nearCigPack) {
     interactPrompt.className = 'interact-prompt smoke-prompt';
     interactPrompt.innerHTML = '🚬 Hold <b>[E]</b> to smoke';
