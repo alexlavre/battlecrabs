@@ -8,6 +8,7 @@ import type {
   CrabSnapshot,
   GameEffectEvent,
   LeaderboardEntry,
+  MemeSnapshot,
   ParrotSnapshot,
   PredatorSeagullSnapshot,
   ProjectileSnapshot,
@@ -19,7 +20,7 @@ import type {
   ServerMessage,
   ShotgunPickupSnapshot,
 } from '../../shared/protocol';
-import { getNearbyFoodAt, getTerrainHeight, resolveWorldBoundsAndCollisions } from '../../shared/worldData';
+import { getNearbyFoodAt, getTerrainHeight, getWorldLayout, resolveWorldBoundsAndCollisions } from '../../shared/worldData';
 import { SoundManager } from '../audio';
 import { NetworkClient } from '../network';
 import { CrabVisual } from './crabMesh';
@@ -74,7 +75,7 @@ export interface EngineCallbacks {
   onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
   onToggleHelp: () => void;
   onRoundEnd: (winnerName: string | null, standings: LeaderboardEntry[], roundNumber: number) => void;
-  onKarmaPopup: () => void; // animal kill: flash "-1 karma" (no counter)
+  onKarmaPopup: (delta: number) => void; // animal/coffee kill: flash karma delta (no counter)
 }
 
 export class BattleCrabsEngine {
@@ -239,6 +240,13 @@ export class BattleCrabsEngine {
   private cinematicTitlePlayed = false;
   private cinematicFlutterPlayed = false;
   private prevBurrowed = false;
+  // Meme egg pack (client side; server validates everything).
+  private konamiProgress = 0;
+  private rPressTimes: number[] = [];
+  private corpseSpots: Array<{ x: number; z: number; until: number }> = [];
+  private memeState: MemeSnapshot = { raveEndsInMs: 0, toiletAvailable: true };
+  private lastRaveFxAt = 0;
+  private raveFxColorIdx = 0;
   private prevReloading = false;
   private rafId = 0;
 
@@ -368,6 +376,24 @@ export class BattleCrabsEngine {
     this.sound.unlock();
     this.keys.add(e.code);
 
+    // Meme egg: Konami code ↑↑↓↓←→←→ B A. Arrows still move the crab;
+    // the B is swallowed (it would burrow) only when it is the
+    // expected next step of the sequence.
+    if (!e.repeat && this.selfState?.alive) {
+      const KONAMI = ['ArrowUp','ArrowUp','ArrowDown','ArrowDown','ArrowLeft','ArrowRight','ArrowLeft','ArrowRight','KeyB','KeyA'];
+      if (e.code === KONAMI[this.konamiProgress]) {
+        const expectedB = e.code === 'KeyB';
+        this.konamiProgress += 1;
+        if (this.konamiProgress >= KONAMI.length) {
+          this.konamiProgress = 0;
+          this.network.send({ type: 'konami' });
+        }
+        if (expectedB) return; // do not burrow mid-code
+      } else {
+        this.konamiProgress = e.code === KONAMI[0] ? 1 : 0;
+      }
+    }
+
     // Shortcut to toggle keybindings overlay (K or ? / Slash)
     if (!e.repeat && (e.code === 'KeyK' || e.code === 'Slash')) {
       e.preventDefault();
@@ -392,8 +418,18 @@ export class BattleCrabsEngine {
       return;
     }
 
-    // Reload pistol by hitting [R]
+    // Reload pistol by hitting [R]. Meme egg: three quick [R] presses
+    // near the shipwreck attempt the Crab Rave (server validates).
     if (!e.repeat && e.code === 'KeyR') {
+      const nowMs = performance.now();
+      this.rPressTimes = this.rPressTimes.filter(
+        (t) => nowMs - t < GAME_CONSTANTS.RAVE_PRESS_WINDOW_MS
+      );
+      this.rPressTimes.push(nowMs);
+      if (this.rPressTimes.length >= 3) {
+        this.rPressTimes = [];
+        this.network.send({ type: 'rave_attempt' });
+      }
       this.tryReload();
       return;
     }
@@ -426,7 +462,13 @@ export class BattleCrabsEngine {
       this.crouchCover = !this.crouchCover;
       this.emitHud();
     } else if (e.code === 'KeyF') {
-      this.performKnifeAttack();
+      // Meme egg: [F] by a fresh corpse pays respects instead of
+      // knifing. Everywhere else [F] is still the knife.
+      if (!e.repeat && this.nearCorpseSpot()) {
+        this.network.send({ type: 'respects' });
+      } else {
+        this.performKnifeAttack();
+      }
     } else if (e.code === 'KeyT') {
       this.network.send({ type: 'emote', emote: 'talk' });
     } else if (!e.repeat && e.code === 'KeyG') {
@@ -756,6 +798,20 @@ export class BattleCrabsEngine {
     }
   }
 
+  private nearCorpseSpot(): boolean {
+    const nowMs = performance.now();
+    this.corpseSpots = this.corpseSpots.filter((c) => nowMs < c.until);
+    return this.corpseSpots.some(
+      (c) => Math.hypot(this.px - c.x, this.pz - c.z) <= GAME_CONSTANTS.RESPECTS_RANGE
+    );
+  }
+
+  private nearGoldenToilet(): boolean {
+    if (!this.memeState.toiletAvailable) return false;
+    const toilet = getWorldLayout().goldenToilet;
+    return Math.hypot(this.px - toilet.x, this.pz - toilet.z) <= GAME_CONSTANTS.TOILET_RANGE;
+  }
+
   private handleInteractPress(): void {
     if (!this.selfState || !this.selfState.alive || this.coconutAiming) return;
 
@@ -772,6 +828,13 @@ export class BattleCrabsEngine {
       } else {
         this.network.send({ type: 'pickup_coconut' });
       }
+      return;
+    }
+
+    // 1c. Meme egg: the golden toilet by the wreck. [E] to sit.
+    // Below weapon pickups, above everything else.
+    if (this.nearGoldenToilet()) {
+      this.network.send({ type: 'toilet_sit' });
       return;
     }
 
@@ -1209,6 +1272,8 @@ export class BattleCrabsEngine {
         this.syncProjectiles(msg.projectiles ?? []);
         this.syncSmokeClouds(msg.smokeClouds ?? []);
         this.syncVolcano(msg.volcano ?? { phase: 'idle', phaseRatio: 0, rocks: [] });
+        this.memeState = msg.meme ?? { raveEndsInMs: 0, toiletAvailable: true };
+        this.island.setGoldenToiletAvailable(this.memeState.toiletAvailable);
         this.emitHud();
         break;
       }
@@ -1247,7 +1312,7 @@ export class BattleCrabsEngine {
       crab.smokeBuffed = snap.smokeBuffed;
       crab.coconutCooking = snap.coconutCooking;
       crab.parachuting = snap.parachuting;
-      crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden, snap.isDevil);
+      crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden, snap.isDevil, snap.konamiShades, snap.isCoffee);
       // Devil: wings/horns/embers only, no overhead label (by design).
       const taunt = this.tauntBubbles.get(snap.id);
       if (taunt && performance.now() < taunt.until) {
@@ -1268,7 +1333,10 @@ export class BattleCrabsEngine {
         snap.state === 'knife_slash' ||
         snap.state === 'parachuting' ||
         snap.state === 'dig' ||
-        snap.state === 'talk'
+        snap.state === 'talk' ||
+        snap.state === 'salute' ||
+        snap.state === 'sit' ||
+        snap.state === 'dance'
       ) {
         crab.state = snap.state;
       }
@@ -1784,6 +1852,12 @@ export class BattleCrabsEngine {
           }
           break;
         }
+        // Remember the shell spot: [F] pays respects here for 30s.
+        this.corpseSpots.push({
+          x: ev.x, z: ev.z,
+          until: performance.now() + GAME_CONSTANTS.CORPSE_TTL_MS,
+        });
+        if (this.corpseSpots.length > 40) this.corpseSpots.shift();
         this.particles.spawnCrabRagdoll(
           ev.x,
           ev.y,
@@ -1856,6 +1930,21 @@ export class BattleCrabsEngine {
             this.callbacks.onBigBanner(
               'SHELL SHATTERED!',
               `Taken out by ${ev.killerName}`,
+              'danger'
+            );
+          }
+        } else if (ev.coffee) {
+          // Monday coffee crab: the whole beach judges you.
+          this.callbacks.onFeedEvent(
+            isSelfKiller
+              ? '☕ You killed the Monday crab. He just wanted coffee. (-2 karma)'
+              : `☕ ${ev.killerName} killed the Monday crab. He just wanted coffee!`,
+            'npc'
+          );
+          if (isSelfKiller) {
+            this.callbacks.onBigBanner(
+              '☕ HE JUST WANTED COFFEE',
+              'Monday crab down. The island will remember this.',
               'danger'
             );
           }
@@ -2156,10 +2245,73 @@ export class BattleCrabsEngine {
       }
 
       case 'karma': {
-        // Hidden karma: only the killer sees the "-1 karma" popup.
+        // Hidden karma: only the killer sees the popup.
         if (ev.crabId === this.playerId) {
-          this.sound.playDevilSting(0.22);
-          this.callbacks.onKarmaPopup();
+          this.sound.playDevilSting(ev.reason === 'coffee' ? 0.45 : 0.22);
+          this.callbacks.onKarmaPopup(ev.delta);
+        }
+        break;
+      }
+
+      case 'konami': {
+        const d = distToPlayer(ev.x, ev.z);
+        if (d < 45) this.sound.playKonamiSting();
+        this.particles.spawnConfetti(ev.x, ev.y, ev.z, 36);
+        if (ev.crabId === this.playerId) {
+          this.callbacks.onBigBanner(
+            '🕶️ DEAL WITH IT',
+            'Pixel sunglasses equipped. Yours until death.',
+            'victory'
+          );
+        } else {
+          this.callbacks.onFeedEvent(`🕶️ ${ev.name} entered the code. DEAL WITH IT.`, 'player');
+        }
+        break;
+      }
+
+      case 'rave_start': {
+        this.sound.startRaveBeat(ev.durationMs);
+        this.callbacks.onBigBanner(
+          '🦀 CRAB RAVE 🦀',
+          `${ev.name} started the party! Every crab dances — taunt [1-4] to join in!`,
+          'victory'
+        );
+        this.callbacks.onFeedEvent(`🦀 ${ev.name} started a CRAB RAVE at the wreck!`, 'player');
+        break;
+      }
+
+      case 'respects': {
+        const d = distToPlayer(ev.x, ev.z);
+        if (d < 40) this.sound.playSadTrombone(Math.max(0.15, 1 - d / 40));
+        const crab = this.crabs.get(ev.crabId);
+        crab?.setChatText('F');
+        if (ev.crabId === this.playerId) {
+          this.callbacks.onFeedEvent(
+            `🫡 Respects paid. (${ev.total} this round)`,
+            'info'
+          );
+        } else if (d < 30) {
+          this.callbacks.onFeedEvent(`🫡 ${ev.name} paid respects. F.`, 'info');
+        }
+        break;
+      }
+
+      case 'royal_flush': {
+        const d = distToPlayer(ev.x, ev.z);
+        this.sound.playRoyalFlush(Math.max(0.15, 1 - d / 70));
+        this.particles.spawnConfetti(ev.x, ev.y, ev.z, 80);
+        this.particles.spawnGoldenBurst(ev.x, ev.y + 0.8, ev.z);
+        if (ev.crabId === this.playerId) {
+          this.callbacks.onBigBanner(
+            '👑 ROYAL FLUSH',
+            `The golden throne pays +${ev.points} points. Majestic.`,
+            'victory'
+          );
+        } else {
+          this.callbacks.onFeedEvent(
+            `👑 ${ev.name} claimed the ROYAL FLUSH (+${ev.points})!`,
+            'player'
+          );
         }
         break;
       }
@@ -2975,6 +3127,25 @@ export class BattleCrabsEngine {
         kraken.dispose();
         this.krakenVisuals.splice(i, 1);
         if (this.pendingKraken === kraken) this.pendingKraken = null;
+      }
+    }
+
+    // Crab Rave FX: colored pooled-light pulses + confetti over the
+    // dancing beach while the server says the party is on.
+    if (this.memeState.raveEndsInMs > 0 && now - this.lastRaveFxAt > 240) {
+      this.lastRaveFxAt = now;
+      const RAVE_COLORS = [0xff2e88, 0x22d3ee, 0xa3e635, 0xfacc15, 0x8b5cf6, 0xfb7185];
+      const color = RAVE_COLORS[this.raveFxColorIdx++ % RAVE_COLORS.length];
+      const wreck = getWorldLayout().shipwreck;
+      this.particles.spawnRaveFlash(wreck.x, wreck.y, wreck.z, color);
+      // Confetti over a random dancing crab.
+      const crabList = Array.from(this.crabs.values());
+      if (crabList.length > 0) {
+        const c = crabList[Math.floor(Math.random() * crabList.length)];
+        this.particles.spawnConfetti(c.root.position.x, c.root.position.y, c.root.position.z, 14);
+        if (Math.random() < 0.6) {
+          this.particles.spawnRaveFlash(c.root.position.x, c.root.position.y, c.root.position.z, color);
+        }
       }
     }
 

@@ -1,9 +1,10 @@
-import { CRAB_PANIC_LINES, DEVIL_SCREAMS, GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
+import { COFFEE_SIGH_LINES, CRAB_PANIC_LINES, DEVIL_SCREAMS, GAME_CONSTANTS, isCoffeeMonday, pickCrabLine } from '../shared/constants.js';
 import { crabStateIndex } from '../shared/protocol.js';
 import type { CrabActionState, CrabWire } from '../shared/protocol.js';
 import {
   findSafeBeachSpawn,
   getIslandCoastRadius,
+  getWorldLayout,
   getTerrainHeight,
   resolveWorldBoundsAndCollisions,
 } from '../shared/worldData.js';
@@ -29,6 +30,11 @@ export interface NpcCrab {
   chatUntil: number;
   respawnAt: number;
   golden?: boolean;
+  /** Monday coffee crab (meme egg): one tired NPC by the wreck. */
+  coffee?: boolean;
+  homeX?: number;
+  homeZ?: number;
+  sighAt?: number;
 }
 
 function randomId(): string {
@@ -44,12 +50,75 @@ export class NpcManager {
   // NPCs are created once and respawn in place, so the list never changes;
   // cache it instead of Array.from(map.values()) every tick.
   private npcList: NpcCrab[] = [];
+  /** Crab Rave: every NPC dances, nobody flees (set by gameServer). */
+  private raving = false;
 
   constructor(count: number = GAME_CONSTANTS.NPC_COUNT) {
     for (let i = 0; i < count; i++) {
       this.spawnNpc(true);
     }
+    this.spawnCoffeeCrab();
     this.npcList = Array.from(this.npcs.values());
+  }
+
+  public setRaving(raving: boolean, now: number): void {
+    if (raving === this.raving) return;
+    this.raving = raving;
+    if (!raving) {
+      // Music stops: everyone remembers they are prey.
+      for (const npc of this.npcList) {
+        if (npc.state === 'dance') this.pickNewBehavior(npc, now, false);
+      }
+    }
+  }
+
+  public isRaving(): boolean {
+    return this.raving;
+  }
+
+  /** The one Monday coffee crab, shuffling around his wreck-side patch. */
+  private spawnCoffeeCrab(): NpcCrab {
+    const home = getWorldLayout().coffeeHome;
+    const npc: NpcCrab = {
+      id: 'coffee_crab',
+      x: home.x, y: home.y, z: home.z,
+      rotY: Math.random() * Math.PI * 2,
+      scale: 1.05,
+      hp: GAME_CONSTANTS.CRAB_MAX_HP,
+      maxHp: GAME_CONSTANTS.CRAB_MAX_HP,
+      lastDamagedAt: 0,
+      state: 'idle',
+      speed: GAME_CONSTANTS.COFFEE_SPEED,
+      targetX: home.x, targetZ: home.z,
+      stateTimer: 2,
+      panicUntil: 0,
+      talkPartnerId: null,
+      chatUntil: 0,
+      respawnAt: 0,
+      coffee: true,
+      homeX: home.x, homeZ: home.z,
+      sighAt: Date.now() + 3000,
+    };
+    this.npcs.set(npc.id, npc);
+    return npc;
+  }
+
+  public getCoffeeCrab(): NpcCrab | null {
+    return this.npcs.get('coffee_crab') ?? null;
+  }
+
+  /** New round: coffee crab clocks back in (even if murdered). */
+  public resetCoffeeCrab(now: number): void {
+    const npc = this.getCoffeeCrab();
+    if (!npc) return;
+    const home = getWorldLayout().coffeeHome;
+    npc.x = home.x; npc.y = home.y; npc.z = home.z;
+    npc.hp = npc.maxHp;
+    npc.state = 'idle';
+    npc.stateTimer = 2;
+    npc.chatText = undefined;
+    npc.respawnAt = 0;
+    npc.sighAt = now + 3000;
   }
 
   private spawnNpc(initial: boolean): NpcCrab {
@@ -119,7 +188,10 @@ export class NpcManager {
     npc.targetX = npc.x + Math.cos(fleeAngle) * 14;
     npc.targetZ = npc.z + Math.sin(fleeAngle) * 14;
     npc.state = 'walk';
-    npc.speed = GAME_CONSTANTS.NPC_MAX_SPEED * 1.45;
+    // Coffee crab flees at coffee speed. He is doing his best.
+    npc.speed = npc.coffee
+      ? GAME_CONSTANTS.COFFEE_SPEED * 1.3
+      : GAME_CONSTANTS.NPC_MAX_SPEED * 1.45;
     npc.stateTimer = 2.6;
     return { npc, killed: false };
   }
@@ -145,16 +217,20 @@ export class NpcManager {
 
     npc.state = 'dead';
     npc.chatText = undefined;
-    npc.respawnAt = now + GAME_CONSTANTS.NPC_RESPAWN_DELAY_MS;
+    // Coffee crab respawns next round only (resetCoffeeCrab).
+    npc.respawnAt = npc.coffee
+      ? Number.MAX_SAFE_INTEGER
+      : now + GAME_CONSTANTS.NPC_RESPAWN_DELAY_MS;
   }
 
   /**
    * Triggers a 3-second chaotic crowd panic among all nearby NPC crabs when a gunshot rings out!
    */
   public triggerPanicNear(originX: number, originZ: number, radius: number, now: number): void {
+    if (this.raving) return; // nobody flees during the Crab Rave
     const rSq = radius * radius;
     for (const npc of this.npcs.values()) {
-      if (npc.state === 'dead') continue;
+      if (npc.state === 'dead' || npc.coffee) continue; // too tired to panic
       const dx = npc.x - originX;
       const dz = npc.z - originZ;
       if (dx * dx + dz * dz > rSq) continue;
@@ -216,9 +292,10 @@ export class NpcManager {
 
   /** Coconut blast stampede: everyone in radius sprints directly away. */
   public triggerStampede(originX: number, originZ: number, radius: number, now: number): void {
+    if (this.raving) return; // the beat is stronger than fear
     const rSq = radius * radius;
     for (const npc of this.npcs.values()) {
-      if (npc.state === 'dead') continue;
+      if (npc.state === 'dead' || npc.coffee) continue;
       const dx = npc.x - originX;
       const dz = npc.z - originZ;
       const dSq = dx * dx + dz * dz;
@@ -273,6 +350,21 @@ export class NpcManager {
         continue;
       }
 
+      // Crab Rave: synchronized dance in place (client animates the
+      // bounce/claws; server spins them so everyone agrees). Coffee
+      // crab dances at half time. Golden crab dances too: free catch.
+      if (this.raving) {
+        npc.state = 'dance';
+        npc.rotY += dt * (npc.coffee ? 1.1 : 2.4);
+        npc.y = getTerrainHeight(npc.x, npc.z);
+        continue;
+      }
+
+      if (npc.coffee) {
+        this.updateCoffeeCrab(npc, dt, now);
+        continue;
+      }
+
       // Slowly regenerate NPC HP after 18s out of combat so HP bars linger realistically
       if (npc.hp < npc.maxHp && now - npc.lastDamagedAt > 18000) {
         npc.hp = Math.min(npc.maxHp, npc.hp + 4 * dt);
@@ -321,7 +413,7 @@ export class NpcManager {
       // THE DEVIL: innocent crabs panic-flee a transformed devil on
       // sight (re-triggered while it stays in radius, so they keep
       // running and screaming until it leaves or dies).
-      if (devilPositions.length > 0) {
+      if (devilPositions.length > 0 && !npc.coffee) {
         for (const devil of devilPositions) {
           const ddx = npc.x - devil.x;
           const ddz = npc.z - devil.z;
@@ -430,6 +522,53 @@ export class NpcManager {
     }
   }
 
+  /**
+   * Monday coffee crab: shuffles in a small patch by the wreck at half
+   * speed (quarter on Mondays), sighing in bubbles. Never panics,
+   * never converses, never leaves home. Protect him.
+   */
+  private updateCoffeeCrab(npc: NpcCrab, dt: number, now: number): void {
+    if (npc.hp < npc.maxHp && now - npc.lastDamagedAt > 18000) {
+      npc.hp = Math.min(npc.maxHp, npc.hp + 4 * dt);
+    }
+    if (now >= (npc.sighAt ?? 0)) {
+      npc.chatText = COFFEE_SIGH_LINES[Math.floor(Math.random() * COFFEE_SIGH_LINES.length)];
+      npc.chatUntil = now + 2600;
+      npc.sighAt = now + 6000 + Math.random() * 5000;
+    }
+    const monday = isCoffeeMonday(now);
+    npc.speed = monday ? GAME_CONSTANTS.COFFEE_MONDAY_SPEED : GAME_CONSTANTS.COFFEE_SPEED;
+    npc.stateTimer -= dt;
+    const dx = npc.targetX - npc.x;
+    const dz = npc.targetZ - npc.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.6 || npc.stateTimer <= 0) {
+      if (npc.state === 'walk' && Math.random() < 0.55) {
+        npc.state = 'idle'; // standing, staring into the middle distance
+        npc.stateTimer = randomRange(2.5, monday ? 7 : 5);
+      } else {
+        const a = Math.random() * Math.PI * 2;
+        const r = randomRange(1.5, 6);
+        npc.targetX = (npc.homeX ?? npc.x) + Math.cos(a) * r;
+        npc.targetZ = (npc.homeZ ?? npc.z) + Math.sin(a) * r;
+        npc.state = 'walk';
+        npc.stateTimer = randomRange(4, 9);
+      }
+      npc.y = getTerrainHeight(npc.x, npc.z);
+      return;
+    }
+    npc.state = 'walk';
+    npc.rotY = lerpAngle(npc.rotY, Math.atan2(dx, dz), Math.min(1, dt * 3));
+    const resolved = resolveWorldBoundsAndCollisions(
+      npc.x + (dx / dist) * npc.speed * dt,
+      npc.z + (dz / dist) * npc.speed * dt,
+      GAME_CONSTANTS.CRAB_BASE_RADIUS * npc.scale
+    );
+    npc.x = resolved.x;
+    npc.z = resolved.z;
+    npc.y = getTerrainHeight(npc.x, npc.z);
+  }
+
   private tryStartConversation(npc: NpcCrab, allNpcs: NpcCrab[], now: number): void {
     for (const other of allNpcs) {
       if (other.id === npc.id) continue;
@@ -517,7 +656,8 @@ export class NpcManager {
       // weaponIdx 0 = hidden, buryProgress 0: NPCs never carry guns.
       const wire: CrabWire = [
         npc.id, round2(npc.x), round2(npc.y), round2(npc.z), round2(npc.rotY),
-        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0, npc.golden ? 4 : 0, // flags bit2: golden
+        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0,
+        (npc.golden ? 4 : 0) | (npc.coffee ? 32768 : 0), // bit2 golden, bit15 coffee
       ];
       if (npc.chatText) wire.push(npc.chatText);
       out.push(wire);

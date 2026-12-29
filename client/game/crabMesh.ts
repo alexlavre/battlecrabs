@@ -281,6 +281,71 @@ function buildDevilGear(): THREE.Group {
   return g;
 }
 
+// ---- Meme egg gear ---------------------------------------------------
+// Konami pixel sunglasses: staircase "deal with it" shades from boxes.
+const pixelShadeMat = new THREE.MeshBasicMaterial({ color: 0x0a0a0c });
+function buildPixelShades(): THREE.Group {
+  const g = new THREE.Group();
+  const px = 0.11;
+  // 8-wide pixel pattern, two rows + staircase temples.
+  const rows = [
+    'XXXXXXXX',
+    '.XXXXXX.',
+    '..X..X..',
+  ];
+  rows.forEach((row, ry) => {
+    for (let rx = 0; rx < row.length; rx++) {
+      if (row[rx] !== 'X') continue;
+      const cell = new THREE.Mesh(new THREE.BoxGeometry(px, px, 0.05), pixelShadeMat);
+      cell.position.set((rx - 3.5) * px, (1 - ry) * px, 0);
+      g.add(cell);
+    }
+  });
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const temple = new THREE.Mesh(new THREE.BoxGeometry(px, px, px), pixelShadeMat);
+      temple.position.set(side * 4 * px, px - i * px * 0.6, -i * px);
+      g.add(temple);
+    }
+  }
+  g.position.set(0, 0.58, 0.6);
+  g.rotation.x = -0.08;
+  return g;
+}
+
+// Monday coffee crab: takeaway cup, tiny tie, eye bags. He is tired.
+const coffeeCupMat = createStylizedMaterial(0xf4efe4, { roughness: 0.7 });
+const coffeeSleeveMat = createStylizedMaterial(0xb07a45, { roughness: 0.85 });
+const tieMat = createStylizedMaterial(0x37507a, { roughness: 0.6 });
+const eyeBagMat = createStylizedMaterial(0x4a3a34, { roughness: 0.95 });
+function buildCoffeeGear(): { group: THREE.Group; cup: THREE.Group } {
+  const g = new THREE.Group();
+  // Eye bags under both eyestalks.
+  for (const side of [-1, 1]) {
+    const bag = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), eyeBagMat);
+    bag.scale.set(1.15, 0.45, 0.6);
+    bag.position.set(side * 0.34, 0.44, 0.55);
+    g.add(bag);
+  }
+  // Tiny office tie on the chest.
+  const knot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.13, 0.07), tieMat);
+  knot.position.set(0, 0.18, 0.68);
+  const blade = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.42, 4), tieMat);
+  blade.scale.set(1, 1, 0.35);
+  blade.rotation.x = Math.PI;
+  blade.position.set(0, -0.08, 0.7);
+  g.add(knot, blade);
+  // Takeaway coffee cup (attached to the right claw by the caller).
+  const cup = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.11, 0.42, 12), coffeeCupMat);
+  const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.145, 0.125, 0.18, 12), coffeeSleeveMat);
+  sleeve.position.y = -0.02;
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.07, 12), coffeeSleeveMat);
+  lid.position.y = 0.24;
+  cup.add(body, sleeve, lid);
+  return { group: g, cup };
+}
+
 // Cinematic-join parachute: striped canopy + strings, built once per
 // crab visual and only shown while state === 'parachuting'. Shared
 // geometries/materials; the canopy never LODs away (a descending crab
@@ -390,11 +455,16 @@ export class CrabVisual {
   public parachuting = false; // cinematic-join drop (canopy visible to all)
   public isGolden = false;
   public isDevil = false;
+  public isCoffee = false;
+  public konamiShades = false;
   private ownShellMat: THREE.MeshStandardMaterial;
   private hatGroup: THREE.Group | null = null;
   private crownGroup: THREE.Group | null = null;
   private cosmeticsKey = '';
   private devilGroup: THREE.Group | null = null;
+  private shadesGroup: THREE.Group | null = null;
+  private coffeeGroup: THREE.Group | null = null;
+  private coffeeCup: THREE.Group | null = null;
 
   private prevPosX = 0;
   private prevPosZ = 0;
@@ -612,17 +682,23 @@ export class CrabVisual {
     hatIdx: number,
     isKing: boolean,
     isGolden: boolean,
-    isDevil = false
+    isDevil = false,
+    konamiShades = false,
+    isCoffee = false
   ): void {
     this.isGolden = isGolden;
     this.isDevil = isDevil;
-    const key = `${shellIdx}|${hatIdx}|${isKing ? 1 : 0}|${isGolden ? 1 : 0}|${isDevil ? 1 : 0}`;
+    this.konamiShades = konamiShades;
+    this.isCoffee = isCoffee;
+    const key = `${shellIdx}|${hatIdx}|${isKing ? 1 : 0}|${isGolden ? 1 : 0}|${isDevil ? 1 : 0}|${konamiShades ? 1 : 0}|${isCoffee ? 1 : 0}`;
     if (key === this.cosmeticsKey) return;
     this.cosmeticsKey = key;
     const gold = !isDevil && (isKing || isGolden);
     const color = isDevil
       ? 0x4a0d16
-      : gold
+      : isCoffee
+        ? 0x8a6a58 // washed-out monday shell
+        : gold
         ? 0xffc93c
         : SHELL_COLORS[Math.max(0, Math.min(SHELL_COLORS.length - 1, shellIdx))].color;
     this.ownShellMat.color.setHex(color);
@@ -636,6 +712,30 @@ export class CrabVisual {
     if (isDevil) {
       this.devilGroup = buildDevilGear();
       this.bodyPivot.add(this.devilGroup);
+    }
+    if (this.shadesGroup) {
+      this.bodyPivot.remove(this.shadesGroup);
+      this.shadesGroup = null;
+    }
+    if (konamiShades) {
+      this.shadesGroup = buildPixelShades();
+      this.bodyPivot.add(this.shadesGroup);
+    }
+    if (this.coffeeGroup) {
+      this.bodyPivot.remove(this.coffeeGroup);
+      this.coffeeGroup = null;
+    }
+    if (this.coffeeCup) {
+      this.rightClaw.remove(this.coffeeCup);
+      this.coffeeCup = null;
+    }
+    if (isCoffee) {
+      const gear = buildCoffeeGear();
+      this.coffeeGroup = gear.group;
+      this.bodyPivot.add(this.coffeeGroup);
+      this.coffeeCup = gear.cup;
+      this.coffeeCup.position.set(0.1, 0.42, 0.55);
+      this.rightClaw.add(this.coffeeCup);
     }
 
     if (this.hatGroup) {
@@ -912,7 +1012,10 @@ export class CrabVisual {
     if (this.lodFar) {
       // Far LOD: position lerp + weapon/burrow/chat above already ran; skip
       // body/leg/claw animation math (invisible at this distance anyway).
-      this.bodyPivot.position.y = 0.52 - this.burrowDepth * 1.28;
+      // Crab Rave bounce stays: a beach of hopping crabs reads at range.
+      this.bodyPivot.position.y =
+        0.52 - this.burrowDepth * 1.28 +
+        (this.state === 'dance' ? Math.abs(Math.sin(time * 9 + this.animPhase)) * 0.22 : 0);
       this.groundShadow.visible = this.burrowDepth < 0.65;
       if (this.chatSprite) {
         const baseH = this.hpSprite && this.hpSprite.visible ? 2.42 : 2.12;
@@ -1001,6 +1104,31 @@ export class CrabVisual {
         this.leftClaw.rotation.z = -0.35 + flail * 0.25;
         this.rightClaw.rotation.x = -1.15 - flail * 0.45;
         this.rightClaw.rotation.z = 0.35 - flail * 0.25;
+      } else if (this.state === 'dance') {
+        // Crab Rave: synchronized bounce, claws up alternating, sway.
+        // animPhase is per-crab; use wall time so the beach syncs.
+        const beat = time * 9;
+        this.bodyPivot.position.y = 0.52 + Math.abs(Math.sin(beat)) * 0.26;
+        this.bodyPivot.rotation.z = Math.sin(beat) * 0.22;
+        this.bodyPivot.rotation.x = -0.12;
+        this.leftClaw.rotation.x = -1.5 + Math.sin(beat * 2) * 0.4;
+        this.rightClaw.rotation.x = -1.5 - Math.sin(beat * 2) * 0.4;
+        this.leftClaw.rotation.z = -0.4;
+        this.rightClaw.rotation.z = 0.4;
+      } else if (this.state === 'salute') {
+        // Press F: right claw to the eyestalk, solemn bow.
+        this.bodyPivot.position.y = 0.5;
+        this.bodyPivot.rotation.x = 0.22;
+        this.rightClaw.rotation.x = -1.35;
+        this.rightClaw.rotation.y = -0.55;
+        this.leftClaw.rotation.x = 0.15;
+      } else if (this.state === 'sit') {
+        // Golden throne: seated low, claws resting, regal sway.
+        this.bodyPivot.position.y = 0.34;
+        this.bodyPivot.rotation.x = -0.08;
+        this.bodyPivot.rotation.z = Math.sin(time * 1.6) * 0.04;
+        this.leftClaw.rotation.x = 0.55;
+        this.rightClaw.rotation.x = 0.55;
       } else if (this.state === 'talk') {
         const wave = Math.sin(time * 11 + this.animPhase * 0.2);
         this.bodyPivot.position.y = 0.52 + Math.abs(wave) * 0.05;

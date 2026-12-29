@@ -268,7 +268,7 @@ const engine = new BattleCrabsEngine(container, {
       ? standings
           .map(
             (e, i) =>
-              `<div class="standings-row"><span>${medals[i] ?? ''}</span><span class="standings-name">${escapeHtml(e.name)}</span><span>${e.score} pts · ${e.playerKills}K</span></div>`
+              `<div class="standings-row"><span>${medals[i] ?? ''}</span><span class="standings-name">${escapeHtml(e.name)}</span><span>${e.score} pts · ${e.playerKills}K${e.respects ? ` · 🫡${e.respects}` : ''}</span></div>`
           )
           .join('')
       : '<div class="standings-row"><span>No players scored.</span></div>';
@@ -276,8 +276,9 @@ const engine = new BattleCrabsEngine(container, {
     if (roundEndTimeout !== null) clearTimeout(roundEndTimeout);
     roundEndTimeout = window.setTimeout(() => roundEndOverlay.classList.add('hidden'), 7600);
   },
-  onKarmaPopup: () => {
+  onKarmaPopup: (delta: number) => {
     if (youDiedVisible) return;
+    karmaPopup.textContent = `😈 ${delta} karma`;
     karmaPopup.classList.remove('hidden', 'animate');
     void karmaPopup.offsetWidth; // restart the float/fade animation
     karmaPopup.classList.add('animate');
@@ -437,7 +438,7 @@ function renderHud(data: HudUpdateData): void {
         const isMe = data.self?.id === entry.id;
         const rank = idx === 0 ? '👑' : `${idx + 1}`;
         return `
-          <div class="lb-row ${isMe ? 'me' : ''}">
+          <div class="lb-row ${isMe ? 'me' : ''}" title="${entry.respects ? `🫡 ${entry.respects} respects paid` : ''}">
             <span>${rank}</span>
             <span class="lb-name">${escapeHtml(entry.name)}</span>
             <span class="lb-score">${entry.score}</span>

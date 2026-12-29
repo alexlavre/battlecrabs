@@ -314,7 +314,50 @@ export const GAME_CONSTANTS = {
   VOLCANO_NEAR_MIN_DAMAGE: 15, // at the marker edge
   VOLCANO_KNOCKBACK: 15,
   VOLCANO_CONCUSSION_RADIUS: 9,
+
+  // ---- Meme easter egg pack (no help-text spoilers) -------------------
+  // 1. Konami code (client sequence, server-validated once per round):
+  // pixel sunglasses until death + DEAL WITH IT banner.
+  // 2. Crab Rave: press [R] three times quickly near the shipwreck.
+  // 15s global dance party, 3min global cooldown. Env override for
+  // tests: RAVE_COOLDOWN_MS.
+  RAVE_DURATION_MS: 15000,
+  RAVE_COOLDOWN_MS: 180000,
+  RAVE_WRECK_RADIUS: 16, // trigger zone around the shipwreck centre
+  RAVE_PRESS_WINDOW_MS: 1600, // three [R] presses inside this (client)
+  // 3. Press [F] near a recent corpse to pay respects (salute). [F] is
+  // also the knife: the client only routes [F] to respects when a
+  // corpse it saw die is in range; the server re-validates.
+  RESPECTS_RANGE: 3.8,
+  CORPSE_TTL_MS: 30000, // death spots stay respect-able this long
+  RESPECTS_SALUTE_MS: 1600,
+  // 4. Monday coffee crab: one tired NPC by the wreck, half speed
+  // (quarter on Mondays), sigh bubbles. Killing him is -2 karma
+  // (instant devil) and 0 points. Respawns next round.
+  COFFEE_KARMA: 2,
+  COFFEE_SPEED: 1.7, // ~half NPC speed
+  COFFEE_MONDAY_SPEED: 0.9, // Mondays are hard
+  // 5. Golden toilet hidden by the wreck: [E] to sit (below weapon
+  // pickups in interact priority), +5 points, once per round globally.
+  TOILET_RANGE: 3.2,
+  TOILET_POINTS: 5,
+  TOILET_SIT_MS: 2000,
 } as const;
+
+export const COFFEE_SIGH_LINES = [
+  '☕',
+  'mondays...',
+  'five more minutes',
+  'need more coffee',
+  'is it friday yet?',
+  '☕☕☕',
+] as const;
+
+/** Monday check for the coffee crab (server local date; env forces it). */
+export function isCoffeeMonday(now: number): boolean {
+  if (typeof process !== 'undefined' && process.env?.COFFEE_MONDAY === '1') return true;
+  return new Date(now).getDay() === 1;
+}
 
 /**
  * Volcano rock damage at a distance from the impact point. Direct zone

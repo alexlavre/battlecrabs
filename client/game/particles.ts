@@ -275,6 +275,11 @@ export class ParticleSystem {
     this.flashes.push({ light, life: 0, maxLife, peak });
   }
 
+  /** Crab Rave colored light pulse (pooled flash light, no new lights). */
+  public spawnRaveFlash(x: number, y: number, z: number, color: number): void {
+    this.spawnFlash(color, 55, 34, x, y + 3.2, z, 0.42);
+  }
+
   public spawnSandPuff(x: number, y: number, z: number, count = 4, power = 1): void {
     for (let i = 0; i < count; i++) {
       const mesh = this.obtainMesh(puffGeo, sandMat);

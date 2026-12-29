@@ -1221,4 +1221,176 @@ export class SoundManager {
     osc.connect(g); g.connect(this.ctx.destination);
     osc.start(now); osc.stop(now + 0.65);
   }
+
+  /** Konami / DEAL WITH IT: descending chiptune sting. */
+  public playKonamiSting(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'square';
+      const t = now + i * 0.09;
+      osc.frequency.setValueAtTime(f, t);
+      g.gain.setValueAtTime(0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.32);
+    });
+    // Low thump under the final note: sunglasses have landed.
+    const boom = this.ctx.createOscillator();
+    const bg = this.ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(140, now + 0.27);
+    boom.frequency.exponentialRampToValueAtTime(45, now + 0.7);
+    bg.gain.setValueAtTime(0.4, now + 0.27);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+    boom.connect(bg); bg.connect(this.ctx.destination);
+    boom.start(now + 0.27); boom.stop(now + 0.8);
+  }
+
+  private raveNodes: { stop: () => void } | null = null;
+
+  /** Crab Rave beat loop: four-on-the-floor kick + offbeat hats + bass. */
+  public startRaveBeat(durationMs: number): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    this.stopRaveBeat();
+    const ctx = this.ctx;
+    const start = ctx.currentTime + 0.05;
+    const beatSec = 60 / 132; // 132 BPM
+    const beats = Math.floor(durationMs / 1000 / beatSec);
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, start);
+    master.gain.exponentialRampToValueAtTime(0.5, start + 0.4);
+    master.gain.setValueAtTime(0.5, start + durationMs / 1000 - 0.8);
+    master.gain.exponentialRampToValueAtTime(0.0001, start + durationMs / 1000);
+    master.connect(ctx.destination);
+    const bassNotes = [55, 55, 65.41, 49]; // A1 A1 C2 G1 loop
+    for (let i = 0; i < beats; i++) {
+      const t = start + i * beatSec;
+      // Kick
+      const kick = ctx.createOscillator();
+      const kg = ctx.createGain();
+      kick.type = 'sine';
+      kick.frequency.setValueAtTime(150, t);
+      kick.frequency.exponentialRampToValueAtTime(42, t + 0.16);
+      kg.gain.setValueAtTime(0.85, t);
+      kg.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      kick.connect(kg); kg.connect(master);
+      kick.start(t); kick.stop(t + 0.25);
+      // Offbeat hat
+      const hat = ctx.createBufferSource();
+      hat.buffer = this.noiseBuffer;
+      const hf = ctx.createBiquadFilter();
+      hf.type = 'highpass';
+      hf.frequency.value = 7000;
+      const hg = ctx.createGain();
+      const ht = t + beatSec / 2;
+      hg.gain.setValueAtTime(0.16, ht);
+      hg.gain.exponentialRampToValueAtTime(0.001, ht + 0.07);
+      hat.connect(hf); hf.connect(hg); hg.connect(master);
+      hat.start(ht); hat.stop(ht + 0.09);
+      // Bass eighth notes
+      for (let e = 0; e < 2; e++) {
+        const bt = t + (e * beatSec) / 2;
+        const bass = ctx.createOscillator();
+        const bg2 = ctx.createGain();
+        bass.type = 'sawtooth';
+        bass.frequency.setValueAtTime(bassNotes[Math.floor(i / 2) % 4] * 2, bt);
+        const bf = ctx.createBiquadFilter();
+        bf.type = 'lowpass';
+        bf.frequency.value = 420;
+        bg2.gain.setValueAtTime(0.14, bt);
+        bg2.gain.exponentialRampToValueAtTime(0.001, bt + beatSec / 2);
+        bass.connect(bf); bf.connect(bg2); bg2.connect(master);
+        bass.start(bt); bass.stop(bt + beatSec / 2 + 0.02);
+      }
+    }
+    this.raveNodes = {
+      stop: () => {
+        try { master.disconnect(); } catch { /* already gone */ }
+      },
+    };
+  }
+
+  public stopRaveBeat(): void {
+    this.raveNodes?.stop();
+    this.raveNodes = null;
+  }
+
+  /** Press F: sad trombone wah-wah-wah-waaah. */
+  public playSadTrombone(volume = 1): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes: Array<[number, number, number]> = [
+      // [freq, startOffset, dur]
+      [233.08, 0, 0.34], [220, 0.36, 0.34], [207.65, 0.72, 0.34], [196, 1.08, 0.95],
+    ];
+    for (const [f, off, dur] of notes) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const filter = this.ctx.createBiquadFilter();
+      osc.type = 'sawtooth';
+      // The wah: pitch sags at the end of each note.
+      osc.frequency.setValueAtTime(f, now + off);
+      osc.frequency.setValueAtTime(f, now + off + dur * 0.55);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.94, now + off + dur);
+      filter.type = 'lowpass';
+      filter.frequency.value = 900;
+      g.gain.setValueAtTime(0.0001, now + off);
+      g.gain.exponentialRampToValueAtTime(0.16 * volume, now + off + 0.06);
+      g.gain.setValueAtTime(0.16 * volume, now + off + dur - 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + off + dur);
+      osc.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+      osc.start(now + off); osc.stop(now + off + dur + 0.05);
+    }
+  }
+
+  /** Golden toilet flush: noise whoosh + bubbling glug + sparkle. */
+  public playRoyalFlush(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.2;
+    filter.frequency.setValueAtTime(500, now);
+    filter.frequency.exponentialRampToValueAtTime(1800, now + 0.5);
+    filter.frequency.exponentialRampToValueAtTime(350, now + 1.6);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.34 * volume, now + 0.25);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+    noise.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 1.85);
+    // Glug-glug bubbles as the bowl refills.
+    [0.9, 1.15, 1.45].forEach((off, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const og = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(320 - i * 60, now + off);
+      osc.frequency.exponentialRampToValueAtTime(140, now + off + 0.16);
+      og.gain.setValueAtTime(0.12 * volume, now + off);
+      og.gain.exponentialRampToValueAtTime(0.001, now + off + 0.2);
+      osc.connect(og); og.connect(this.ctx.destination);
+      osc.start(now + off); osc.stop(now + off + 0.22);
+    });
+    // Royal sparkle arpeggio.
+    [1046.5, 1318.5, 1568, 2093].forEach((f, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const og = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + 0.55 + i * 0.11;
+      osc.frequency.setValueAtTime(f, t);
+      og.gain.setValueAtTime(0.13 * volume, t);
+      og.gain.exponentialRampToValueAtTime(0.001, t + 0.5);
+      osc.connect(og); og.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.55);
+    });
+  }
 }

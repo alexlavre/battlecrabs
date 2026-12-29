@@ -26,6 +26,8 @@ import { buildVolcanoIsland, volcanoSurfaceYAtRadius, type VolcanoPhase } from '
 
 export interface IslandVisuals {
   group: THREE.Group;
+  /** Golden toilet: lid up + gold while unclaimed, lid down + grey after. */
+  setGoldenToiletAvailable: (available: boolean) => void;
   /** volcanoIntensity: 0 idle, 0..1 warning build-up, 1 erupting. */
   update: (
     time: number,
@@ -99,6 +101,10 @@ export function createIslandVisuals(): IslandVisuals {
   for (const p of layout.props) {
     group.add(buildBeachProp(p));
   }
+
+  // 8b. Meme egg: the golden toilet, tucked SE of the wreck.
+  const toilet = buildGoldenToilet(layout.goldenToilet);
+  group.add(toilet.group);
 
   // 9. Volcano island offshore (eruption event; see volcano.ts)
   const volcano = buildVolcanoIsland();
@@ -179,7 +185,106 @@ export function createIslandVisuals(): IslandVisuals {
     }
   };
 
-  return { group, update };
+  let toiletAvailable = true;
+  const setGoldenToiletAvailable = (available: boolean) => {
+    if (available === toiletAvailable) return;
+    toiletAvailable = available;
+    toilet.setAvailable(available);
+  };
+
+  return { group, update, setGoldenToiletAvailable };
+}
+
+/**
+ * The golden toilet (meme egg): procedural throne by the wreck.
+ * Unclaimed: lid up, polished gold. Claimed this round: lid slams
+ * shut and the gold dulls to grey until the next round.
+ */
+function buildGoldenToilet(placement: ShipwreckPlacement): {
+  group: THREE.Group;
+  setAvailable: (available: boolean) => void;
+} {
+  const gold = createStylizedMaterial(0xf0bd42, {
+    roughness: 0.22, metalness: 0.9, emissive: 0x6b4a08, emissiveIntensity: 0.5,
+  });
+  const goldDark = createStylizedMaterial(0xc9962e, {
+    roughness: 0.3, metalness: 0.85, emissive: 0x4a3206, emissiveIntensity: 0.4,
+  });
+  const grey = createStylizedMaterial(0x8b8d90, { roughness: 0.85, metalness: 0.1 });
+  const greyDark = createStylizedMaterial(0x6f7174, { roughness: 0.9, metalness: 0.1 });
+  const waterMat = createStylizedMaterial(0x3d7ea6, {
+    roughness: 0.15, metalness: 0.1, emissive: 0x0d2c3d, emissiveIntensity: 0.6,
+  });
+
+  const group = new THREE.Group();
+  group.position.set(placement.x, placement.y, placement.z);
+  group.rotation.y = placement.rotation;
+  const goldMeshes: Array<{ mesh: THREE.Mesh; gold: THREE.Material; grey: THREE.Material }> = [];
+  const addGold = (mesh: THREE.Mesh, dark = false) => {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    goldMeshes.push({ mesh, gold: dark ? goldDark : gold, grey: dark ? greyDark : grey });
+    mesh.material = dark ? goldDark : gold;
+    group.add(mesh);
+    return mesh;
+  };
+
+  // Pedestal base + bowl.
+  const base = addGold(new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.55, 0.55, 14), gold), true);
+  base.position.y = 0.28;
+  const bowl = addGold(new THREE.Mesh(new THREE.SphereGeometry(0.62, 18, 12), gold));
+  bowl.scale.set(0.92, 0.62, 1.18);
+  bowl.position.set(0, 0.62, 0.12);
+  // Seat ring.
+  const seat = addGold(new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.13, 10, 22), gold));
+  seat.rotation.x = Math.PI / 2;
+  seat.scale.set(0.95, 1.2, 1);
+  seat.position.set(0, 0.92, 0.12);
+  // Bowl water.
+  const water = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), waterMat);
+  water.rotation.x = -Math.PI / 2;
+  water.scale.set(0.95, 1.2, 1);
+  water.position.set(0, 0.9, 0.12);
+  group.add(water);
+  // Tank + flush handle + pipe.
+  const tank = addGold(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.85, 0.42), gold), true);
+  tank.position.set(0, 1.25, -0.62);
+  const tankLid = addGold(new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.12, 0.5), gold));
+  tankLid.position.set(0, 1.72, -0.62);
+  const handle = addGold(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.07, 0.07), gold));
+  handle.position.set(0.55, 1.55, -0.45);
+  handle.rotation.z = -0.3;
+  const pipe = addGold(new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.7, 8), gold), true);
+  pipe.position.set(0, 0.45, -0.55);
+  // Crown jewel on the tank: it is a ROYAL throne.
+  const jewel = new THREE.Mesh(
+    new THREE.OctahedronGeometry(0.16),
+    createStylizedMaterial(0xd91c26, { roughness: 0.2, emissive: 0x7a0a14, emissiveIntensity: 0.9 })
+  );
+  jewel.position.set(0, 1.32, -0.38);
+  group.add(jewel);
+
+  // Hinged lid: open (leaning on tank) while available, shut after.
+  const lidPivot = new THREE.Group();
+  lidPivot.position.set(0, 0.98, -0.42);
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.56, 0.09, 20), gold);
+  lid.scale.set(0.95, 1, 1.2);
+  lid.position.set(0, 0, 0.54);
+  lid.castShadow = true;
+  goldMeshes.push({ mesh: lid, gold, grey });
+  lidPivot.add(lid);
+  lidPivot.rotation.x = -1.85; // lid up
+  group.add(lidPivot);
+
+  const setAvailable = (available: boolean) => {
+    lidPivot.rotation.x = available ? -1.85 : 0.02;
+    water.visible = available;
+    for (const entry of goldMeshes) {
+      entry.mesh.material = available ? entry.gold : entry.grey;
+    }
+  };
+
+  return { group, setAvailable };
 }
 
 function buildTerrainMesh(): { mesh: THREE.Mesh; uniforms: { uTime: { value: number } } } {

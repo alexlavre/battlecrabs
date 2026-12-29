@@ -112,6 +112,10 @@ export interface WorldLayout {
   shells: ShellProp[];
   props: BeachProp[];
   cigarettePacks: CigarettePackProp[];
+  /** Meme egg: golden toilet tucked SE of the wreck (fixed offset). */
+  goldenToilet: ShipwreckPlacement;
+  /** Meme egg: Monday coffee crab's home patch NW of the wreck. */
+  coffeeHome: { x: number; y: number; z: number };
   colliders: CircleCollider[];
 }
 
@@ -243,6 +247,23 @@ export function getWorldLayout(): WorldLayout {
     const z = shipZ + o.dz;
     return { id: `cig_${i}`, x, y: getTerrainHeight(x, z), z, rotation: o.rotation };
   });
+
+  // Meme eggs by the wreck, fixed offsets so client props and server
+  // proximity validation always agree. Both spots sit clear of the
+  // hull colliders on dry sand (checked: toilet clear by ~1.6u,
+  // coffee home by ~1.75u). No colliders of their own: you walk
+  // right up to the throne / the tired crab.
+  const goldenToilet: ShipwreckPlacement = {
+    x: shipX + 8.0,
+    y: getTerrainHeight(shipX + 8.0, shipZ + 6.0),
+    z: shipZ + 6.0,
+    rotation: -2.25, // facing back toward the wreck / beach
+  };
+  const coffeeHome = {
+    x: shipX - 8.0,
+    y: getTerrainHeight(shipX - 8.0, shipZ - 3.0),
+    z: shipZ - 3.0,
+  };
 
   const isTooCloseToCollider = (x: number, z: number, minGap: number): boolean => {
     for (const c of colliders) {
@@ -571,6 +592,8 @@ export function getWorldLayout(): WorldLayout {
     shells,
     props,
     cigarettePacks,
+    goldenToilet,
+    coffeeHome,
     colliders,
   };
   return cachedWorldLayout;
