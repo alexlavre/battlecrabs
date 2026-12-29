@@ -637,6 +637,20 @@ export class SoundManager {
     noise.start(now); noise.stop(now + 0.24);
   }
 
+  /** Coconut cook tick; urgency 0..1 raises pitch as the 3s fuse burns. */
+  public playCookTick(urgency: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1150 + urgency * 950, now);
+    g.gain.setValueAtTime(0.05 + urgency * 0.07, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.06);
+  }
+
   /** Killstreak fanfare; pitch climbs with the streak. */
   public playStreak(streak: number): void {
     if (this.muted || !this.ctx) return;

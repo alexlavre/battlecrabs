@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, concussionIntensity } from '../../shared/constants';
+import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, concussionIntensity, simulateThrowTrajectory } from '../../shared/constants';
 import type {
   AmmoBoxSnapshot,
   CigarettePackSnapshot,
@@ -53,6 +53,8 @@ export interface HudUpdateData {
   isSprinting: boolean;
   concussionIntensity: number; // 0..1 current (enveloped) blast dizziness
   concussionRemainingMs: number;
+  coconutAiming: boolean; // holding [H], trajectory preview up
+  coconutCookRemainingMs: number; // ms until it explodes in hand
   eatingFood: 'seaweed' | 'starfish' | null;
 }
 
@@ -66,6 +68,7 @@ export interface EngineCallbacks {
   onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
   onToggleHelp: () => void;
   onRoundEnd: (winnerName: string | null, standings: LeaderboardEntry[], roundNumber: number) => void;
+  onKarmaPopup: () => void; // innocent NPC kill: flash "-1 karma" (no counter)
 }
 
 export class BattleCrabsEngine {
@@ -154,6 +157,18 @@ export class BattleCrabsEngine {
   private holdingBuryKey = false;
   private holdingLootKey = false;
   private holdingSmokeKey = false;
+  // Coconut hold-to-aim: [H] lights the fuse (3s cook, no cancel),
+  // trajectory preview follows the camera, release throws.
+  private coconutAiming = false;
+  private coconutAimStartedAt = 0;
+  private nextCookTickAt = 0;
+  private readonly trajectoryGroup = new THREE.Group();
+  private readonly trajectoryDots: THREE.Mesh[] = [];
+  private readonly trajectoryDotMat = new THREE.MeshBasicMaterial({ color: 0x7dff5a });
+  private readonly landingRingMat = new THREE.MeshBasicMaterial({
+    color: 0x7dff5a, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+  });
+  private landingRing: THREE.Mesh | null = null;
 
   // Shooting recoil, knockback, FOV punch, and camera shake
   private recoilPitch = 0;
@@ -197,6 +212,27 @@ export class BattleCrabsEngine {
     this.island = createIslandVisuals();
     this.env.scene.add(this.island.group);
     this.particles = new ParticleSystem(this.env.scene);
+    // Coconut trajectory preview: pooled dots + landing ring, hidden
+    // unless holding [H]. Dots/ring turn green -> amber -> red as the
+    // 3s cook fuse burns down.
+    {
+      const dotGeo = new THREE.SphereGeometry(0.11, 8, 6);
+      for (let i = 0; i < 72; i++) {
+        const dot = new THREE.Mesh(dotGeo, this.trajectoryDotMat);
+        dot.visible = false;
+        this.trajectoryDots.push(dot);
+        this.trajectoryGroup.add(dot);
+      }
+      const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.82, 28), this.landingRingMat);
+      ring.rotation.x = -Math.PI / 2;
+      this.landingRing = ring;
+      this.trajectoryGroup.add(ring);
+      const center = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), this.trajectoryDotMat);
+      center.name = 'landing-center';
+      this.trajectoryGroup.add(center);
+      this.trajectoryGroup.visible = false;
+      this.env.scene.add(this.trajectoryGroup);
+    }
 
     this.network = new NetworkClient({
       onStatus: (connected) => {
@@ -249,6 +285,9 @@ export class BattleCrabsEngine {
   }
 
   private onWindowBlur = (): void => {
+    // No cancel for a lit coconut: losing focus throws it where aimed
+    // rather than letting it explode in hand while tabbed away.
+    if (this.coconutAiming) this.releaseCoconutAim();
     this.keys.clear();
     this.isAiming = false;
     this.isDraggingCamera = false;
@@ -295,6 +334,13 @@ export class BattleCrabsEngine {
     }
 
     if (!this.selfState?.alive) return;
+
+    // While cooking a coconut only movement + camera + [H] release work;
+    // every other action is blocked (the fuse does not wait).
+    if (this.coconutAiming) {
+      if (e.code === 'Space') e.preventDefault();
+      return;
+    }
 
     // [E] Context Action: Grab Shotgun (instant) OR Hold [E] (3s) to Hide Gun OR Hold [E] (3s) to Loot Ammo Box!
     if (e.code === 'KeyE') {
@@ -344,7 +390,7 @@ export class BattleCrabsEngine {
     } else if (!e.repeat && e.code === 'KeyG') {
       this.tryThrow('smoke');
     } else if (!e.repeat && e.code === 'KeyH') {
-      this.tryThrow('coconut');
+      this.startCoconutAim();
     } else if (!e.repeat && e.code === 'KeyX') {
       this.network.send({ type: 'emote', emote: 'dig' });
     } else if (!e.repeat && ['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code)) {
@@ -354,6 +400,10 @@ export class BattleCrabsEngine {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === 'KeyH' && this.coconutAiming) {
+      this.releaseCoconutAim();
+      return;
+    }
     // Quick-tap Shift (<180ms) performs a Dodge-Roll; holding Shift sprints!
     if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && this.shiftDownAt > 0) {
       const heldMs = performance.now() - this.shiftDownAt;
@@ -384,7 +434,8 @@ export class BattleCrabsEngine {
     }
   };
 
-  private isActionLocked(): boolean {
+  /** Hold-E channels immobilize; cooking a coconut only slows movement. */
+  private isChannelLocked(): boolean {
     return (
       this.holdingBuryKey ||
       this.holdingLootKey ||
@@ -395,6 +446,10 @@ export class BattleCrabsEngine {
           this.selfState.smokeProgress > 0 ||
           this.selfState.burrowRemainingMs > 0))
     );
+  }
+
+  private isActionLocked(): boolean {
+    return this.isChannelLocked() || this.coconutAiming;
   }
 
   /** Easter-egg cigarette buff active (server-timed). */
@@ -479,19 +534,17 @@ export class BattleCrabsEngine {
   }
 
   private tryThrow(kind: 'smoke' | 'coconut'): void {
+    if (kind === 'coconut') {
+      this.startCoconutAim();
+      return;
+    }
     if (!this.selfState?.alive || this.isActionLocked()) return;
-    if (kind === 'smoke' && this.selfState.smokeBombs <= 0 &&
+    if (this.selfState.smokeBombs <= 0 &&
         this.roundState?.mutator !== 'smoke_party') {
       this.callbacks.onFeedEvent('No smoke bombs! Loot a treasure box [Hold E].', 'info');
       return;
     }
-    if (kind === 'coconut' && this.selfState.coconuts <= 0) {
-      this.callbacks.onFeedEvent('No coconut bomb! Find the glowing coconut pickup.', 'info');
-      return;
-    }
-    const raycaster = new THREE.Raycaster();
-    raycaster.setFromCamera(new THREE.Vector2(0, 0), this.env.camera);
-    const dir = raycaster.ray.direction;
+    const dir = this.cameraAimDirection();
     this.pRotY = Math.atan2(dir.x, dir.z);
     this.sound.playThrowWhoosh();
     const localCrab = this.playerId ? this.crabs.get(this.playerId) : null;
@@ -499,8 +552,117 @@ export class BattleCrabsEngine {
     this.network.send({ type: 'throw', kind, dirX: dir.x, dirY: dir.y, dirZ: dir.z });
   }
 
+  private cameraAimDirection(): THREE.Vector3 {
+    const raycaster = new THREE.Raycaster();
+    raycaster.setFromCamera(new THREE.Vector2(0, 0), this.env.camera);
+    return raycaster.ray.direction.clone();
+  }
+
+  /**
+   * [H] pressed: light the coconut and aim. Fixed throw speed, the
+   * dotted trajectory follows the camera and the ring marks the exact
+   * landing spot (shared simulation with the server). The bomb cooks
+   * for 3s from now: release [H] to throw, or it explodes in hand.
+   * No cancel. Movement slows to 45%; no sprint/roll/jump/shoot/bury.
+   */
+  private startCoconutAim(): void {
+    if (!this.selfState?.alive || this.coconutAiming) return;
+    if (this.isChannelLocked() || this.selfState.reloadProgress > 0) return;
+    if (performance.now() < this.rollEndTime) return;
+    if (this.selfState.coconuts <= 0) {
+      this.callbacks.onFeedEvent('No coconut bomb! Find the glowing coconut pickup.', 'info');
+      return;
+    }
+    this.coconutAiming = true;
+    this.coconutAimStartedAt = performance.now();
+    this.nextCookTickAt = 0;
+    this.isAiming = false; // ADS off; the trajectory is the aim now
+    this.crouchCover = false;
+    this.network.send({ type: 'coconut_aim_start' });
+    this.updateCoconutTrajectory(performance.now());
+    this.emitHud();
+  }
+
+  /** [H] released: throw along the previewed trajectory. */
+  private releaseCoconutAim(): void {
+    if (!this.coconutAiming) return;
+    this.coconutAiming = false;
+    this.trajectoryGroup.visible = false;
+    const dir = this.cameraAimDirection();
+    this.pRotY = Math.atan2(dir.x, dir.z);
+    this.sound.playThrowWhoosh();
+    const localCrab = this.playerId ? this.crabs.get(this.playerId) : null;
+    localCrab?.triggerSlash();
+    this.network.send({ type: 'coconut_release', dirX: dir.x, dirY: dir.y, dirZ: dir.z });
+    this.emitHud();
+  }
+
+  /** Local aim ended without a throw (death / server rejected / fizzle). */
+  private cancelCoconutAimLocal(): void {
+    if (!this.coconutAiming) return;
+    this.coconutAiming = false;
+    this.trajectoryGroup.visible = false;
+    this.emitHud();
+  }
+
+  private coconutCookRemainingMs(now: number): number {
+    if (!this.coconutAiming) return 0;
+    return Math.max(0, GAME_CONSTANTS.COCONUT_COOK_MS - (now - this.coconutAimStartedAt));
+  }
+
+  /** Dotted arc + landing ring, green -> red as the cook fuse burns. */
+  private updateCoconutTrajectory(now: number): void {
+    if (!this.coconutAiming) {
+      this.trajectoryGroup.visible = false;
+      return;
+    }
+    const dir = this.cameraAimDirection();
+    this.pRotY = Math.atan2(dir.x, dir.z);
+    const traj = simulateThrowTrajectory(
+      this.px, this.py, this.pz, this.playerScale,
+      dir.x, dir.y, dir.z,
+      getTerrainHeight
+    );
+    if (!traj) {
+      this.trajectoryGroup.visible = false;
+      return;
+    }
+    this.trajectoryGroup.visible = true;
+    const ratio = 1 - this.coconutCookRemainingMs(now) / GAME_CONSTANTS.COCONUT_COOK_MS;
+    const hue = 0.33 * (1 - Math.min(1, ratio));
+    this.trajectoryDotMat.color.setHSL(hue, 0.95, 0.55);
+    this.landingRingMat.color.setHSL(hue, 0.95, 0.55);
+    const pts = traj.points;
+    const stride = Math.max(1, Math.ceil(pts.length / this.trajectoryDots.length));
+    let shown = 0;
+    for (let i = 0; i < pts.length && shown < this.trajectoryDots.length; i += stride) {
+      const dot = this.trajectoryDots[shown++];
+      dot.position.set(pts[i].x, pts[i].y, pts[i].z);
+      dot.visible = true;
+    }
+    for (; shown < this.trajectoryDots.length; shown++) {
+      this.trajectoryDots[shown].visible = false;
+    }
+    if (this.landingRing) {
+      this.landingRing.position.set(
+        traj.landing.x,
+        getTerrainHeight(traj.landing.x, traj.landing.z) + 0.09,
+        traj.landing.z
+      );
+      const pulse = 1 + Math.sin(now / 90) * 0.1 + ratio * 0.25;
+      this.landingRing.scale.setScalar(pulse);
+    }
+    const center = this.trajectoryGroup.getObjectByName('landing-center');
+    if (center) center.position.set(traj.landing.x, traj.landing.y, traj.landing.z);
+    // Accelerating fuse ticks.
+    if (now >= this.nextCookTickAt) {
+      this.sound.playCookTick(Math.min(1, ratio));
+      this.nextCookTickAt = now + (430 - Math.min(1, ratio) * 310);
+    }
+  }
+
   private handleInteractPress(): void {
-    if (!this.selfState || !this.selfState.alive) return;
+    if (!this.selfState || !this.selfState.alive || this.coconutAiming) return;
 
     // 1. Grab special island Shotgun if standing right beside it!
     if (this.isNearShotgun()) {
@@ -560,7 +722,7 @@ export class BattleCrabsEngine {
       if (performance.now() - this.pointerLockedAt < 120) {
         return;
       }
-      if (this.selfState?.alive) {
+      if (this.selfState?.alive && !this.coconutAiming) {
         this.performPrimaryAttack();
       }
     } else if (e.button === 2) {
@@ -802,6 +964,7 @@ export class BattleCrabsEngine {
         this.onlinePlayers = msg.onlinePlayers;
         this.npcCount = msg.npcCount;
         this.prevAlive = true;
+        this.cancelCoconutAimLocal();
         this.killedByBanner = null;
         this.killedByName = null;
         this.killedByWeapon = null;
@@ -848,6 +1011,18 @@ export class BattleCrabsEngine {
           this.prevReloading = isReloadingNow;
           this.prevAlive = msg.self.alive;
           this.selfState = msg.self;
+          if (this.coconutAiming) {
+            if (!msg.self.alive) {
+              this.cancelCoconutAimLocal();
+            } else if (
+              performance.now() - this.coconutAimStartedAt > 900 &&
+              msg.self.coconutCookMs <= 0
+            ) {
+              // Server never lit it (rejected) or it fizzled at round end.
+              this.cancelCoconutAimLocal();
+              this.callbacks.onFeedEvent('🥥 Coconut fizzled out.', 'info');
+            }
+          }
           if (msg.self.alive) {
             this.killedByBanner = null;
             this.killedByName = null;
@@ -911,6 +1086,7 @@ export class BattleCrabsEngine {
       crab.weapon = snap.weapon;
       crab.buryProgress = snap.buryProgress;
       crab.smokeBuffed = snap.smokeBuffed;
+      crab.coconutCooking = snap.coconutCooking;
       crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden, snap.isDevil);
       crab.setWanted(snap.wantedStars, this.roster.get(snap.id) ?? '');
       crab.setDevil(snap.isDevil, this.roster.get(snap.id) ?? '');
@@ -1297,9 +1473,13 @@ export class BattleCrabsEngine {
             this.clearConcussion();
             this.holdingBuryKey = false;
             this.holdingSmokeKey = false;
+            this.cancelCoconutAimLocal();
+            const suicide = ev.killerId === this.playerId;
             this.killedByBanner = `Eliminated by ${ev.killerName} (${weaponWord})`;
-            this.killedByName = ev.killerName;
-            this.killedByWeapon = ev.headshot ? `${weaponWord} · headshot` : weaponWord;
+            this.killedByName = suicide ? 'your own coconut bomb' : ev.killerName;
+            this.killedByWeapon = suicide
+              ? 'cooked too long'
+              : ev.headshot ? `${weaponWord} · headshot` : weaponWord;
             this.callbacks.onBigBanner(
               'SHELL SHATTERED!',
               `Taken out by ${ev.killerName}`,
@@ -1347,8 +1527,8 @@ export class BattleCrabsEngine {
           this.holdingLootKey = false;
           this.sound.playTreasureChime();
           this.callbacks.onBigBanner(
-            '+2 PISTOL CLIPS!',
-            'Treasure box looted — hit [R] anytime to reload.',
+            '+2 CLIPS · +1 SMOKE BOMB!',
+            'Treasure box looted — [R] reload · [G] smoke bomb (max 1).',
             'victory'
           );
         }
@@ -1444,7 +1624,7 @@ export class BattleCrabsEngine {
           this.sound.playTreasureChime();
           this.callbacks.onBigBanner(
             '🥥 COCONUT BOMB!',
-            'Press [H] to throw · 1.6s fuse · huge knockback. Mind your own shell!',
+            'Hold [H] to aim — release to throw. It cooks for 3s: hold too long and it explodes in your claw!',
             'victory'
           );
         }
@@ -1591,6 +1771,15 @@ export class BattleCrabsEngine {
         break;
       }
 
+      case 'karma': {
+        // Hidden karma: only the killer sees the "-1 karma" popup.
+        if (ev.crabId === this.playerId) {
+          this.sound.playDevilSting(0.22);
+          this.callbacks.onKarmaPopup();
+        }
+        break;
+      }
+
       case 'devil_transform': {
         const d = distToPlayer(ev.x, ev.z);
         this.sound.playDevilSting(Math.max(0.15, 1 - d / 80));
@@ -1659,8 +1848,8 @@ export class BattleCrabsEngine {
   private updateLocalPlayer(dt: number, now: number): void {
     if (!this.joined || !this.selfState?.alive || !this.playerId) return;
 
-    const isLocked = this.isActionLocked();
-    const isRolling = !isLocked && now < this.rollEndTime;
+    const isLocked = this.isChannelLocked();
+    const isRolling = !isLocked && !this.coconutAiming && now < this.rollEndTime;
     const move = this.getInputMoveDirection();
     const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
 
@@ -1670,6 +1859,7 @@ export class BattleCrabsEngine {
     // Disable ADS zoom while locked in place, dead, or out of firearm ammo
     const canAim =
       this.isAiming &&
+      !this.coconutAiming &&
       !isLocked &&
       !isRolling &&
       (this.selfState.shotgunAmmo > 0 || this.selfState.ammo > 0 || this.selfState.clips > 0);
@@ -1686,7 +1876,7 @@ export class BattleCrabsEngine {
 
     // Hold Shift while moving to Sprint (exact 3 seconds full stamina; pauses while aiming!)
     const wantsSprint =
-      !isLocked && !isRolling && !this.crouchCover && !canAim && shiftHeld && move.len > 0.01;
+      !isLocked && !this.coconutAiming && !isRolling && !this.crouchCover && !canAim && shiftHeld && move.len > 0.01;
     if (wantsSprint && (buffed || (!this.staminaExhausted && this.stamina > 0))) {
       this.isSprinting = true;
       if (!buffed) {
@@ -1751,7 +1941,8 @@ export class BattleCrabsEngine {
       const depth = Math.max(0, -getTerrainHeight(this.px, this.pz));
       const wadeFactor = Math.max(0.45, 1 - depth * 0.62);
       const speed =
-        baseSpeed * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1);
+        baseSpeed * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
+        (this.coconutAiming ? GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER : 1);
       // Concussion veer: movement direction wobbles while rattled.
       const conc = this.currentConcussion(now);
       let moveX = move.x;
@@ -2029,6 +2220,8 @@ export class BattleCrabsEngine {
         this.concussionPeak > 0
           ? Math.max(0, GAME_CONSTANTS.CONCUSSION_MS - (now - this.concussionStartedAt))
           : 0,
+      coconutAiming: this.coconutAiming,
+      coconutCookRemainingMs: this.coconutCookRemainingMs(now),
       eatingFood: this.nearbyFood,
     });
   }
@@ -2041,6 +2234,7 @@ export class BattleCrabsEngine {
 
     this.updateLocalPlayer(dt, now);
     this.updateCamera(dt, timeSec, now);
+    if (this.coconutAiming) this.updateCoconutTrajectory(now);
 
     // Update sky, ocean waves, clouds, ambient seagulls, palm breeze, pirate flag & rustling cover bushes
     this.env.update(timeSec, dt);
@@ -2146,6 +2340,10 @@ export class BattleCrabsEngine {
           this.particles.spawnEmber(gx, crab.root.position.y, gz);
           this.particles.spawnEmber(gx, crab.root.position.y, gz);
         }
+        if (crab.coconutCooking) {
+          // Fuse sparks from the lit coconut in the claw.
+          this.particles.spawnEmber(gx, crab.root.position.y + 0.6, gz);
+        }
         if (crab.state === 'bury_gun') {
           this.particles.spawnSandPuff(gx, groundY, gz, 2, 0.85);
         } else if (isLocal && this.isSprinting) {
@@ -2196,7 +2394,7 @@ export class BattleCrabsEngine {
     this.env.renderer.render(this.env.scene, this.env.camera);
 
     // Smoothly keep stamina bar & roll cooldown UI updated at 60fps
-    if (this.joined && (this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60 || this.currentConcussion(now) > 0)) {
+    if (this.joined && (this.coconutAiming || this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60 || this.currentConcussion(now) > 0)) {
       this.emitHud();
     }
   };

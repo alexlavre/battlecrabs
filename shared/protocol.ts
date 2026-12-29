@@ -34,7 +34,8 @@ export type HitZone = 'head' | 'body' | 'limb';
 // CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, flags, chatText?]
 // flags: bit0 cigarette-buffed, bit1 King Crab, bit2 golden crab,
 // bits3-5 wanted stars (0-5), bits6-8 shell color idx, bits9-11 hat idx,
-// bit12 THE DEVIL (karma transformation).
+// bit12 THE DEVIL (karma transformation), bit13 cooking a coconut bomb
+// (held in claw, fuse lit; visible tell for everyone).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
@@ -94,6 +95,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     shellIdx: ((c[10] ?? 0) >> 6) & 7,
     hatIdx: ((c[10] ?? 0) >> 9) & 7,
     isDevil: ((c[10] ?? 0) & 4096) === 4096,
+    coconutCooking: ((c[10] ?? 0) & 8192) === 8192,
     chatText: c[11],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
@@ -172,6 +174,8 @@ export interface CrabSnapshot {
   hatIdx: number;
   /** Karma transformation: killed 2 innocent NPCs, now THE DEVIL. */
   isDevil: boolean;
+  /** Holding [H]: coconut bomb lit and cooking in the claw. */
+  coconutCooking: boolean;
   chatText?: string;
 }
 
@@ -284,9 +288,11 @@ export interface SelfPlayerState {
   wantedStars: number;
   streak: number;
   isKing: boolean;
-  /** Innocent NPC kills this life; at KARMA_DEVIL_THRESHOLD you transform. */
-  karma: number;
+  // Karma is deliberately NOT sent: the count is hidden. Innocent kills
+  // only flash a "-1 karma" popup (KarmaEvent) on the killer's screen.
   isDevil: boolean;
+  /** Ms left before the held coconut explodes in hand; 0 = not cooking. */
+  coconutCookMs: number;
 }
 
 export interface ShotEvent {
@@ -441,6 +447,8 @@ export interface ExplosionEvent {
   knockDirX: number;
   knockDirZ: number;
   knockPower: number;
+  /** True when a cooked coconut went off in the holder's claw. */
+  inHand?: boolean;
 }
 
 export interface CoconutPickedEvent {
@@ -520,6 +528,20 @@ export interface KrakenStrikeEvent {
   knockPower: number;
 }
 
+/**
+ * An innocent NPC kill stained the killer's soul. Broadcast like other
+ * events, but only the killer's client shows it: a "-1 karma" popup.
+ * The karma total itself is never displayed or sent.
+ */
+export interface KarmaEvent {
+  type: 'karma';
+  crabId: string;
+  delta: -1;
+  x: number;
+  y: number;
+  z: number;
+}
+
 /** A player killed their 2nd innocent NPC and became THE DEVIL. */
 export interface DevilTransformEvent {
   type: 'devil_transform';
@@ -564,6 +586,7 @@ export type GameEffectEvent =
   | KrakenWarnEvent
   | KrakenStrikeEvent
   | DevilTransformEvent
+  | KarmaEvent
   | ParrotSquawkEvent;
 
 export type ServerMessage =
@@ -621,6 +644,18 @@ export type ClientMessage =
     }
   | {
       type: 'pickup_coconut';
+    }
+  | {
+      // [H] pressed: light the coconut fuse and start aiming. The server
+      // starts the 3s cook clock; there is no cancel.
+      type: 'coconut_aim_start';
+    }
+  | {
+      // [H] released: throw along the previewed trajectory direction.
+      type: 'coconut_release';
+      dirX: number;
+      dirY: number;
+      dirZ: number;
     }
   | {
       type: 'taunt';

@@ -154,7 +154,17 @@ export const GAME_CONSTANTS = {
   THROW_UP_BOOST: 5.6,
   COCONUT_PICKUP_RANGE: 3.2,
   COCONUT_RESPAWN_MS: 45000,
-  COCONUT_FUSE_MS: 1600, // after landing (direct crab impact = instant)
+  // Hold [H] to aim: the trajectory preview follows the camera at fixed
+  // throw speed, release throws along it. The bomb cooks from the moment
+  // [H] is pressed: hold the full 3s and it explodes in your claw
+  // (lethal core on the holder). There is no cancel. After a throw the
+  // landed fuse is the cook time left over, clamped to
+  // [COCONUT_MIN_LANDED_FUSE_MS, COCONUT_FUSE_MS], so a well-cooked bomb
+  // goes off almost as soon as it lands but always reaches the spot.
+  COCONUT_COOK_MS: 3000,
+  COCONUT_AIM_MOVE_MULTIPLIER: 0.45, // movement while holding [H] (no sprint/roll/jump)
+  COCONUT_FUSE_MS: 1600, // max fuse after landing (direct crab impact = instant)
+  COCONUT_MIN_LANDED_FUSE_MS: 250,
   COCONUT_RADIUS: 7.5,
   // Inner lethal zone: within COCONUT_LETHAL_RADIUS the blast deals
   // COCONUT_LETHAL_DAMAGE (instant kill from full HP) and dodge-roll does
@@ -224,7 +234,9 @@ export const GAME_CONSTANTS = {
   // crab and player kills do NOT count) transforms the killer into the
   // devil until death: dark shell, horns, wings, embers, NPCs flee,
   // seagulls prefer them, and whoever kills the devil earns the bounty.
-  // Karma + devil reset on death and on round start.
+  // Karma + devil reset on death and on round start. The karma count is
+  // HIDDEN (never sent to the client); each innocent kill only flashes
+  // a "-1 karma" popup on the killer's screen.
   KARMA_DEVIL_THRESHOLD: 2,
   DEVIL_BOUNTY_POINTS: 10, // bonus on top of the normal player-kill points
   DEVIL_FLEE_RADIUS: 16, // NPCs panic-flee a devil inside this radius
@@ -426,4 +438,77 @@ export function concussionEnvelope(elapsedMs: number): number {
   const t = elapsedMs / GAME_CONSTANTS.CONCUSSION_MS;
   const onset = Math.min(1, elapsedMs / 120);
   return onset * Math.pow(1 - t, 1.35);
+}
+
+/**
+ * Shared throwable physics: the exact origin/velocity the server gives a
+ * thrown smoke/coconut bomb, and the exact integration the server ticks
+ * (semi-implicit Euler at TICK_RATE, gravity x0.82, landing when the
+ * projectile reaches terrain + 0.28). The client's coconut trajectory
+ * preview simulates with this, so the dotted arc and landing ring match
+ * where the server actually puts the bomb (direct crab impact aside).
+ */
+export interface ThrowTrajectory {
+  points: Array<{ x: number; y: number; z: number }>;
+  landing: { x: number; y: number; z: number };
+  flightMs: number;
+}
+
+export function throwOriginVelocity(
+  px: number, py: number, pz: number, scale: number,
+  rawDx: number, rawDy: number, rawDz: number
+): { x: number; y: number; z: number; vx: number; vy: number; vz: number } | null {
+  const len = Math.hypot(rawDx, rawDy, rawDz);
+  if (len < 0.001) return null;
+  const dx = rawDx / len;
+  const dy = rawDy / len;
+  const dz = rawDz / len;
+  return {
+    x: px + dx * 0.8,
+    y: py + 1.1 * scale,
+    z: pz + dz * 0.8,
+    vx: dx * GAME_CONSTANTS.THROW_SPEED,
+    vy: dy * GAME_CONSTANTS.THROW_SPEED + GAME_CONSTANTS.THROW_UP_BOOST,
+    vz: dz * GAME_CONSTANTS.THROW_SPEED,
+  };
+}
+
+export function simulateThrowTrajectory(
+  px: number, py: number, pz: number, scale: number,
+  rawDx: number, rawDy: number, rawDz: number,
+  terrainHeight: (x: number, z: number) => number
+): ThrowTrajectory | null {
+  const start = throwOriginVelocity(px, py, pz, scale, rawDx, rawDy, rawDz);
+  if (!start) return null;
+  let { x, y, z, vx, vy, vz } = start;
+  const dt = 1 / GAME_CONSTANTS.TICK_RATE;
+  const points = [{ x, y, z }];
+  // 12s cap: a skyward throw still lands long before this.
+  for (let step = 1; step <= GAME_CONSTANTS.TICK_RATE * 12; step++) {
+    vy -= GAME_CONSTANTS.GRAVITY * 0.82 * dt;
+    x += vx * dt;
+    y += vy * dt;
+    z += vz * dt;
+    const groundY = terrainHeight(x, z);
+    if (y <= groundY + 0.28) {
+      y = groundY + 0.28;
+      points.push({ x, y, z });
+      return { points, landing: { x, y, z }, flightMs: step * dt * 1000 };
+    }
+    points.push({ x, y, z });
+  }
+  return { points, landing: { x, y, z }, flightMs: 12000 };
+}
+
+/**
+ * Landed fuse for a cooked coconut: whatever cook time is left when it
+ * lands, clamped so a quick tap keeps the old 1.6s fuse and a bomb held
+ * nearly the full 3s still reaches the landing spot, then pops fast.
+ */
+export function coconutLandedFuseMs(cookStartedAt: number, landedAt: number): number {
+  const remaining = GAME_CONSTANTS.COCONUT_COOK_MS - (landedAt - cookStartedAt);
+  return Math.max(
+    GAME_CONSTANTS.COCONUT_MIN_LANDED_FUSE_MS,
+    Math.min(GAME_CONSTANTS.COCONUT_FUSE_MS, remaining)
+  );
 }

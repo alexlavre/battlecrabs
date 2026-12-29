@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GAME_CONSTANTS, SHELL_COLORS } from '../../shared/constants';
 import type { CrabActionState, WeaponVisualState } from '../../shared/protocol';
-import { buildBlunderbussShotgunModel } from './pickupsMesh';
+import { buildBlunderbussShotgunModel, buildCoconutVisual } from './pickupsMesh';
 import {
   addToonOutline,
   createStylizedMaterial,
@@ -292,6 +292,7 @@ export class CrabVisual {
   private readonly shotgunInClaw: THREE.Group;
   private readonly knifeInClaw: THREE.Group;
   private readonly cigaretteInClaw: THREE.Group;
+  private readonly coconutInClaw: THREE.Group;
   private readonly droppedPistol: THREE.Group;
   private readonly droppedShotgun: THREE.Group;
   private readonly buryMound: THREE.Mesh;
@@ -339,6 +340,7 @@ export class CrabVisual {
   public weapon: WeaponVisualState = 'hidden';
   public buryProgress = 0;
   public smokeBuffed = false;
+  public coconutCooking = false; // lit coconut in the left claw (visible tell)
   public isGolden = false;
   public isDevil = false;
   private ownShellMat: THREE.MeshStandardMaterial;
@@ -454,6 +456,13 @@ export class CrabVisual {
     this.cigaretteInClaw.rotation.x = -0.25;
     this.cigaretteInClaw.visible = false;
     this.leftClaw.add(this.cigaretteInClaw);
+
+    // Cooking coconut bomb in the LEFT claw while [H] is held: a lit,
+    // sparking tell everyone can see (never LODs away, like weapons).
+    this.coconutInClaw = buildCoconutVisual(0.95);
+    this.coconutInClaw.position.set(-0.02, 0.34, 0.5);
+    this.coconutInClaw.visible = false;
+    this.leftClaw.add(this.coconutInClaw);
 
     // Dropped firearm + growing sand mound during Hold-E bury
     this.droppedPistol = buildFlintlockPistol();
@@ -907,6 +916,12 @@ export class CrabVisual {
     this.knifeInClaw.visible = (this.weapon === 'knife' || this.slashAnim > 0.05) && !fullyUnderground;
     this.cigaretteInClaw.visible =
       (this.state === 'smoking' || this.smokeBuffed) && !fullyUnderground;
+    this.coconutInClaw.visible = this.coconutCooking && !fullyUnderground;
+    if (this.coconutCooking) {
+      // Nervous wobble as the fuse burns.
+      this.coconutInClaw.rotation.z = Math.sin(time * 26) * 0.08;
+      this.coconutInClaw.position.y = 0.34 + Math.sin(time * 18) * 0.02;
+    }
 
     this.burrowMound.visible = this.burrowDepth > 0.04;
     if (this.burrowMound.visible) {

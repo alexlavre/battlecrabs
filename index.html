@@ -70,7 +70,7 @@
         <div class="status-badge" id="lobby-status-pill">Connecting to island...</div>
         <h1 class="game-title"><span class="title-accent">BATTLE</span>CRABS</h1>
         <p class="tagline">
-          Blend in with 135 beach crabs. 5-minute rounds: top scorer is crowned <b>KING CRAB</b>. Pull your hidden 5-shot pirate pistol — headshots kill instantly. Throw smoke bombs (<b>G</b>) to vanish, coconut bombs (<b>H</b>) to make a scene, chain killstreaks, dodge the wanted stars, and watch the sky: seagulls hunt the guilty.
+          Blend in with 135 beach crabs. 5-minute rounds: top scorer is crowned <b>KING CRAB</b>. Pull your hidden 5-shot pirate pistol — headshots kill instantly. Throw smoke bombs (<b>G</b>) to vanish, hold <b>H</b> to aim a cooking coconut bomb, chain killstreaks, dodge the wanted stars, and watch the sky: seagulls hunt the guilty.
         </p>
 
         <form id="join-form" class="join-form">
@@ -108,7 +108,7 @@
           <span>·</span>
           <span><b>G</b> Smoke</span>
           <span>·</span>
-          <span><b>H</b> Coconut</span>
+          <span><b>Hold H</b> Coconut</span>
           <span>·</span>
           <span><b>K</b> Controls</span>
         </div>
@@ -140,7 +140,6 @@
         <div id="round-timer" class="round-timer">5:00</div>
         <div id="mutator-pill" class="mutator-pill hidden"></div>
         <div id="wanted-stars" class="wanted-stars hidden"></div>
-        <div id="karma-pill" class="karma-pill hidden"></div>
       </div>
 
       <!-- Top Center: Alert Banner & Subtle Feed -->
@@ -159,6 +158,8 @@
         <span class="ch-dot"></span>
       </div>
       <div id="hitmarker" class="hitmarker hidden"></div>
+      <!-- Hidden karma: flashes on innocent NPC kills, no counter anywhere -->
+      <div id="karma-popup" class="karma-popup hidden">😈 -1 karma</div>
 
       <!-- Center-Lower: Hold-E 3-Second Bury or Loot Progress -->
       <div id="bury-overlay" class="bury-overlay hidden">
@@ -175,6 +176,7 @@
       <!-- Bottom Center: Ultra-Sleek Minimal Weapon Bar + Context Prompt + Cover Badge + Injury HP Strip -->
       <div class="hud-bottom">
         <div id="smoke-buff-badge" class="smoke-buff-badge hidden"></div>
+        <div id="cook-badge" class="cook-badge hidden"></div>
         <div id="concussion-badge" class="concussion-badge hidden"></div>
         <div id="interact-prompt" class="interact-prompt hidden"></div>
         <div id="cover-badge" class="cover-badge hidden"></div>
@@ -243,7 +245,7 @@
             <div class="help-row"><kbd>Press E</kbd><span>Grab rare Island Shotgun pickup</span></div>
             <div class="help-row"><kbd>Q / B</kbd><span>Burrow under sand (only sure seagull escape — they home in! Full HP → 10 HP, wounded → dead)</span></div>
             <div class="help-row"><kbd>G</kbd><span>Throw smoke bomb (0 on spawn · loot a treasure box to carry 1 · bury your gun inside it!)</span></div>
-            <div class="help-row"><kbd>H</kbd><span>Throw coconut bomb (rare pickup · 1.6s fuse · point-blank = instant kill · blast concusses survivors 5s)</span></div>
+            <div class="help-row"><kbd>Hold H</kbd><span>Aim coconut bomb: trajectory + landing ring follow your camera, release to throw. It cooks for 3s from the press — hold too long and it explodes in your claw! No cancel · movement slowed · point-blank = instant kill · blast concusses survivors 5s</span></div>
             <div class="help-row"><kbd>💀 Death</kbd><span>Respawn takes 8s — YOU DIED, gaze at the sky, GUI hidden. Killstreak timer pauses while dead.</span></div>
             <div class="help-row"><kbd>Press E</kbd><span>Grab coconut bomb pickup</span></div>
             <div class="help-row"><kbd>1 – 4</kbd><span>Proximity taunts (squeak + speech bubble)</span></div>
@@ -251,7 +253,7 @@
             <div class="help-row"><kbd>X</kbd><span>Dig in sand (blend in!)</span></div>
             <div class="help-row"><kbd>♥ Regen</kbd><span>HP restores fast when not running, much slower while sprinting, fastest in cover</span></div>
             <div class="help-row"><kbd>★ Wanted</kbd><span>Witnessed kills add stars: seagulls hunt you, NPCs scream, 3★+ name shows through walls. Hide your gun to cool down.</span></div>
-            <div class="help-row"><kbd>😈 Karma</kbd><span>Kill 2 innocent NPC crabs and you become THE DEVIL: horns, wings, NPCs flee, seagulls hunt you, +10 bounty on your shell until death. Golden crab doesn't count.</span></div>
+            <div class="help-row"><kbd>😈 Karma</kbd><span>Hidden: innocent NPC kills flash "-1 karma" (no counter). Kill 2 and you become THE DEVIL: horns, wings, NPCs flee, seagulls hunt you, +10 bounty on your shell until death. Golden crab doesn't count.</span></div>
             <div class="help-row"><kbd>🦜 Parrots</kbd><span>Parrots perch on palms, rocks and the wreck. If one sees your gun out it orbits you squawking "GUN! GUN!" until you bury it. Smoke breaks their line of sight.</span></div>
             <div class="help-row"><kbd>👑 Rounds</kbd><span>5-minute rounds · top scorer becomes KING CRAB (gold shell + crown) · daily mutator applies</span></div>
             <div class="help-row"><kbd>Mouse / R-Drag</kbd><span>Aim &amp; orbit camera</span></div>

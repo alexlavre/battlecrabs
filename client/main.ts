@@ -49,7 +49,8 @@ const exposedWarning = document.getElementById('exposed-warning')!;
 const roundTimer = document.getElementById('round-timer')!;
 const mutatorPill = document.getElementById('mutator-pill')!;
 const wantedStarsEl = document.getElementById('wanted-stars')!;
-const karmaPill = document.getElementById('karma-pill')!;
+const karmaPopup = document.getElementById('karma-popup')!;
+const cookBadge = document.getElementById('cook-badge')!;
 const smokeCountEl = document.getElementById('smoke-count')!;
 const coconutCountEl = document.getElementById('coconut-count')!;
 const streakChip = document.getElementById('streak-chip')!;
@@ -116,6 +117,7 @@ let youDiedVisible = false;
 let youDiedFadeTimeout: number | null = null;
 
 let bannerTimeout: number | null = null;
+let karmaPopupTimeout: number | null = null;
 let recoilTimeout: number | null = null;
 let hitmarkerTimeout: number | null = null;
 let flashTimeout: number | null = null;
@@ -257,6 +259,18 @@ const engine = new BattleCrabsEngine(container, {
     if (roundEndTimeout !== null) clearTimeout(roundEndTimeout);
     roundEndTimeout = window.setTimeout(() => roundEndOverlay.classList.add('hidden'), 7600);
   },
+  onKarmaPopup: () => {
+    if (youDiedVisible) return;
+    karmaPopup.classList.remove('hidden', 'animate');
+    void karmaPopup.offsetWidth; // restart the float/fade animation
+    karmaPopup.classList.add('animate');
+    if (karmaPopupTimeout !== null) clearTimeout(karmaPopupTimeout);
+    karmaPopupTimeout = window.setTimeout(() => {
+      karmaPopup.classList.add('hidden');
+      karmaPopup.classList.remove('animate');
+      karmaPopupTimeout = null;
+    }, 1700);
+  },
 });
 
 joinForm.addEventListener('submit', (e) => {
@@ -359,18 +373,19 @@ function renderHud(data: HudUpdateData): void {
   if (self.wantedStars > 0) {
     wantedStarsEl.textContent = '★'.repeat(self.wantedStars) + '☆'.repeat(5 - self.wantedStars) + ' WANTED';
   }
-  // Karma: 1 innocent kill warns, 2 transforms you into THE DEVIL.
-  karmaPill.classList.toggle('hidden', !self.isDevil && self.karma <= 0);
-  karmaPill.classList.toggle('devil', self.isDevil);
-  if (self.isDevil) {
-    karmaPill.textContent = '😈 THE DEVIL · BOUNTY ON YOUR SHELL';
-  } else if (self.karma > 0) {
-    karmaPill.textContent = `😈 KARMA ${self.karma}/2 · ONE MORE INNOCENT = THE DEVIL`;
+  // Karma is hidden: no counter, no pill. Innocent kills flash the
+  // "-1 karma" popup; becoming THE DEVIL is its own banner + visuals.
+  const cooking = self.alive && data.coconutAiming;
+  cookBadge.classList.toggle('hidden', !cooking);
+  if (cooking) {
+    const secs = Math.max(0, data.coconutCookRemainingMs / 1000);
+    cookBadge.textContent = `🥥 COOKING · ${secs.toFixed(1)}s · RELEASE [H] TO THROW`;
+    cookBadge.classList.toggle('urgent', secs <= 1);
   }
   smokeCountEl.textContent = `💨 [G] ×${data.mutatorName.includes('SMOKE') ? '∞' : self.smokeBombs}`;
   smokeCountEl.classList.toggle('empty', self.smokeBombs <= 0 && !data.mutatorName.includes('SMOKE'));
-  coconutCountEl.textContent = `🥥 [H] ×${self.coconuts}`;
-  coconutCountEl.classList.toggle('empty', self.coconuts <= 0);
+  coconutCountEl.textContent = cooking ? '🥥 COOKING…' : `🥥 [hold H] ×${self.coconuts}`;
+  coconutCountEl.classList.toggle('empty', self.coconuts <= 0 && !cooking);
   streakChip.classList.toggle('hidden', self.streak < 2);
   if (self.streak >= 2) streakChip.textContent = `🔥 ${self.streak} STREAK`;
 
@@ -519,14 +534,14 @@ function renderHud(data: HudUpdateData): void {
     interactPrompt.className = 'interact-prompt shotgun-prompt';
     interactPrompt.innerHTML =
       self.coconuts >= 1
-        ? '🥥 Already carrying a coconut bomb · <b>[H]</b> to throw'
-        : '🥥 COCONUT BOMB · Press <b>[E]</b> to grab ([H] throws)';
+        ? '🥥 Already carrying a coconut bomb · hold <b>[H]</b> to aim, release to throw'
+        : '🥥 COCONUT BOMB · Press <b>[E]</b> to grab (hold [H] aims, 3s cook)';
   } else if (self.alive && !showProgress && data.nearCigPack) {
     interactPrompt.className = 'interact-prompt smoke-prompt';
     interactPrompt.innerHTML = '🚬 Hold <b>[E]</b> to smoke';
   } else if (self.alive && !showProgress && data.nearAmmoBox) {
     interactPrompt.className = 'interact-prompt';
-    interactPrompt.innerHTML = 'TREASURE BOX · Hold <b>[E]</b> (3s) for +2 clips';
+    interactPrompt.innerHTML = 'TREASURE BOX · Hold <b>[E]</b> (3s) for +2 clips · +1 smoke bomb';
   } else if (self.alive && !showProgress && self.shotgunAmmo === 0 && self.ammo === 0 && self.clips > 0) {
     interactPrompt.className = 'interact-prompt';
     interactPrompt.innerHTML = `CLIP EMPTY · Press <b>[R]</b> to reload (${self.clips} clips left)`;

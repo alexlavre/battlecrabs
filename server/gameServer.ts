@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, coconutDamage, pickCrabLine } from '../shared/constants.js';
+import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, coconutDamage, coconutLandedFuseMs, pickCrabLine, throwOriginVelocity } from '../shared/constants.js';
 import type { MutatorId } from '../shared/constants.js';
 import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
@@ -90,6 +90,7 @@ interface PlayerEntity {
   hatIdx: number;
   smokeBombs: number;
   coconuts: number;
+  coconutCookStartedAt: number | null; // [H] held: fuse lit, 3s to release
   lastThrowAt: number;
   lastTauntAt: number;
   streak: number;
@@ -172,6 +173,8 @@ interface ProjectileEntity {
   x: number; y: number; z: number;
   vx: number; vy: number; vz: number;
   landedAt: number | null;
+  cookStartedAt: number | null; // coconut: when [H] was pressed (landed fuse)
+  landedFuseMs: number; // coconut: fuse once landed (cook time left, clamped)
 }
 
 interface SmokeCloudEntity {
@@ -529,6 +532,7 @@ export class GameServer {
       hatIdx: 0,
       smokeBombs: GAME_CONSTANTS.SMOKE_BOMB_START,
       coconuts: 0,
+      coconutCookStartedAt: null,
       lastThrowAt: 0,
       lastTauntAt: 0,
       streak: 0,
@@ -613,7 +617,9 @@ export class GameServer {
         if (!player.joined || !player.alive) return;
 
         // Strictly immobilized while holding E to bury/loot/smoke OR burrowed!
-        if (this.isChanneling(player) || now < player.burrowUntil) {
+        // (Cooking a coconut is NOT immobilizing: movement is slowed by
+        // the speed cap below instead.)
+        if (this.isHoldEChanneling(player) || now < player.burrowUntil) {
           player.x = player.buryAnchorX;
           player.z = player.buryAnchorZ;
           player.y = getTerrainHeight(player.x, player.z);
@@ -637,10 +643,16 @@ export class GameServer {
         // bank a teleport, and a small slack absorbs timing jitter.
         const elapsedMs = player.lastInputAt > 0 ? Math.min(250, Math.max(0, now - player.lastInputAt)) : 250;
         player.lastInputAt = now;
+        const buffMult = this.isSmokeBuffed(player, now)
+          ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER
+          : 1;
+        // While cooking a coconut the server caps movement at the slowed
+        // aim speed (plus a little knockback headroom), matching the
+        // client, so a modified client cannot sprint with a lit bomb.
         const speedCap =
-          GAME_CONSTANTS.ROLL_SPEED *
-            (this.isSmokeBuffed(player, now) ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) +
-          6; // knockback shove headroom
+          player.coconutCookStartedAt !== null
+            ? GAME_CONSTANTS.WALK_SPEED * GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER * buffMult + 2
+            : GAME_CONSTANTS.ROLL_SPEED * buffMult + 6; // knockback shove headroom
         const maxStep = (speedCap * elapsedMs) / 1000 + 0.35;
         let targetX = msg.x;
         let targetZ = msg.z;
@@ -850,8 +862,21 @@ export class GameServer {
         break;
       }
 
+      case 'coconut_aim_start': {
+        if (!player.joined || !player.alive) return;
+        this.startCoconutCook(player, now);
+        break;
+      }
+
+      case 'coconut_release': {
+        if (!player.joined || !player.alive) return;
+        this.releaseCoconut(player, msg.dirX, msg.dirY, msg.dirZ, now);
+        break;
+      }
+
       case 'taunt': {
         if (!player.joined || !player.alive) return;
+        if (this.isChanneling(player)) return; // no taunting with a lit bomb
         if (now - player.lastTauntAt < GAME_CONSTANTS.TAUNT_COOLDOWN_MS) return;
         player.lastTauntAt = now;
         this.pendingEvents.push({
@@ -880,9 +905,19 @@ export class GameServer {
     }
   }
 
-  /** Any hold-E channel (bury / loot / smoke) immobilizes and blocks actions. */
-  private isChanneling(player: PlayerEntity): boolean {
+  /** Hold-E channels (bury / loot / smoke) immobilize the player. */
+  private isHoldEChanneling(player: PlayerEntity): boolean {
     return player.buryStartAt !== null || player.lootStartAt !== null || player.smokeStartAt !== null;
+  }
+
+  /**
+   * Anything that blocks other actions: hold-E channels plus cooking a
+   * coconut (which slows movement instead of immobilizing). Shooting,
+   * knife, bury/loot/smoke, pickups, burrow, reload, emotes and smoke
+   * throws are all blocked while the fuse is lit.
+   */
+  private isChanneling(player: PlayerEntity): boolean {
+    return this.isHoldEChanneling(player) || player.coconutCookStartedAt !== null;
   }
 
   private isSmokeBuffed(player: PlayerEntity, now: number): boolean {
@@ -936,6 +971,7 @@ export class GameServer {
     player.smokeStartAt = null;
     player.smokePackId = null;
     player.smokeBuffUntil = 0;
+    player.coconutCookStartedAt = null;
     player.lastInputAt = 0;
     player.burrowUntil = 0;
     player.burrowCooldownUntil = 0;
@@ -1007,6 +1043,16 @@ export class GameServer {
     // threshold (2) the killer becomes THE DEVIL until death.
     if (!victimIsPlayer && !golden) {
       killer.karma += 1;
+      // Hidden karma: no counter anywhere, just a "-1 karma" popup on
+      // the killer's screen (only their client renders this event).
+      this.pendingEvents.push({
+        type: 'karma',
+        crabId: killer.id,
+        delta: -1,
+        x: round2(victimX),
+        y: round2(killer.y),
+        z: round2(victimZ),
+      });
       if (!killer.isDevil && killer.karma >= GAME_CONSTANTS.KARMA_DEVIL_THRESHOLD) {
         killer.isDevil = true;
         killer.wantedHeat = Math.max(killer.wantedHeat, GAME_CONSTANTS.DEVIL_WANTED_FLOOR);
@@ -1061,46 +1107,124 @@ export class GameServer {
 
   // ---- Arcade: throwables ----------------------------------------------
 
+  /**
+   * [G] smoke bomb: instant throw along the camera direction.
+   * Coconut bombs no longer throw from here: hold [H] to aim/cook and
+   * release to throw (startCoconutCook / releaseCoconut below).
+   */
   private handleThrow(
     player: PlayerEntity,
     kind: 'smoke' | 'coconut',
     rawDx: number, rawDy: number, rawDz: number,
     now: number
   ): void {
+    if (kind !== 'smoke') return; // coconut requires hold-[H] aim + release
     if (this.roundPhase !== 'playing') return;
     if (this.isChanneling(player) || now < player.burrowUntil) return;
     if (now - player.lastThrowAt < GAME_CONSTANTS.THROW_COOLDOWN_MS) return;
-    if (kind === 'smoke') {
-      if (this.mutator !== 'smoke_party' && player.smokeBombs <= 0) return;
-      if (this.mutator !== 'smoke_party') player.smokeBombs -= 1;
-    } else {
-      if (player.coconuts <= 0) return;
-      player.coconuts -= 1;
-    }
-    const len = Math.hypot(rawDx, rawDy, rawDz);
-    if (len < 0.001) return;
+    if (this.mutator !== 'smoke_party' && player.smokeBombs <= 0) return;
+    const start = throwOriginVelocity(player.x, player.y, player.z, player.scale, rawDx, rawDy, rawDz);
+    if (!start) return;
+    if (this.mutator !== 'smoke_party') player.smokeBombs -= 1;
     player.lastThrowAt = now;
     player.emoteType = null;
-    const dx = rawDx / len;
-    const dy = rawDy / len;
-    const dz = rawDz / len;
-    player.rotY = Math.atan2(dx, dz);
+    player.rotY = Math.atan2(rawDx, rawDz);
     this.projectiles.push({
       id: 'pr_' + Math.random().toString(36).slice(2, 8),
       kind,
       ownerId: player.id,
-      x: player.x + dx * 0.8,
-      y: player.y + 1.1 * player.scale,
-      z: player.z + dz * 0.8,
-      vx: dx * GAME_CONSTANTS.THROW_SPEED,
-      vy: dy * GAME_CONSTANTS.THROW_SPEED + GAME_CONSTANTS.THROW_UP_BOOST,
-      vz: dz * GAME_CONSTANTS.THROW_SPEED,
+      ...start,
       landedAt: null,
+      cookStartedAt: null,
+      landedFuseMs: GAME_CONSTANTS.COCONUT_FUSE_MS,
     });
     this.pendingEvents.push({
       type: 'throw', crabId: player.id, kind,
       x: round2(player.x), y: round2(player.y), z: round2(player.z),
     });
+  }
+
+  /**
+   * [H] pressed: light the coconut fuse. The bomb is consumed into the
+   * claw immediately and cooks for COCONUT_COOK_MS (3s): release [H] to
+   * throw along the previewed trajectory, or it explodes in hand. There
+   * is no cancel; movement slows and other actions are blocked.
+   */
+  private startCoconutCook(player: PlayerEntity, now: number): void {
+    if (this.roundPhase !== 'playing') return;
+    if (player.coconuts <= 0 || player.coconutCookStartedAt !== null) return;
+    if (this.isChanneling(player) || now < player.burrowUntil) return;
+    if (player.reloadStartAt !== null) return;
+    player.coconuts -= 1;
+    player.coconutCookStartedAt = now;
+    player.emoteType = null;
+  }
+
+  /** [H] released: throw the cooking coconut along the aim direction. */
+  private releaseCoconut(
+    player: PlayerEntity,
+    rawDx: number, rawDy: number, rawDz: number,
+    now: number
+  ): void {
+    const cookStartedAt = player.coconutCookStartedAt;
+    if (cookStartedAt === null) return;
+    // Released after the deadline (raced the tick): it goes off in hand.
+    if (now - cookStartedAt >= GAME_CONSTANTS.COCONUT_COOK_MS) {
+      this.explodeCookedCoconutInHand(player, now);
+      return;
+    }
+    const start = throwOriginVelocity(player.x, player.y, player.z, player.scale, rawDx, rawDy, rawDz);
+    if (!start) return; // degenerate direction: still cooking, clock runs
+    player.coconutCookStartedAt = null;
+    player.lastThrowAt = now;
+    player.emoteType = null;
+    player.rotY = Math.atan2(rawDx, rawDz);
+    this.projectiles.push({
+      id: 'pr_' + Math.random().toString(36).slice(2, 8),
+      kind: 'coconut',
+      ownerId: player.id,
+      ...start,
+      landedAt: null,
+      cookStartedAt,
+      landedFuseMs: GAME_CONSTANTS.COCONUT_FUSE_MS, // refined on landing
+    });
+    this.pendingEvents.push({
+      type: 'throw', crabId: player.id, kind: 'coconut',
+      x: round2(player.x), y: round2(player.y), z: round2(player.z),
+    });
+  }
+
+  /** Cook clock ran out: the coconut explodes in the holder's claw. */
+  private explodeCookedCoconutInHand(player: PlayerEntity, now: number): void {
+    player.coconutCookStartedAt = null;
+    player.lastThrowAt = now;
+    this.explodeCoconut(
+      {
+        id: 'pr_cooked_' + player.id,
+        kind: 'coconut',
+        ownerId: player.id,
+        x: player.x,
+        y: player.y + 1.1 * player.scale,
+        z: player.z,
+        vx: 0, vy: 0, vz: 0,
+        landedAt: now,
+        cookStartedAt: null,
+        landedFuseMs: 0,
+      },
+      now,
+      true
+    );
+  }
+
+  /** Tick: any coconut held the full cook time explodes in hand. */
+  private updateCoconutCooking(now: number): void {
+    for (const player of Array.from(this.playersById.values())) {
+      if (!player.joined || !player.alive) continue;
+      if (player.coconutCookStartedAt === null) continue;
+      if (now - player.coconutCookStartedAt >= GAME_CONSTANTS.COCONUT_COOK_MS) {
+        this.explodeCookedCoconutInHand(player, now);
+      }
+    }
   }
 
   private updateProjectiles(dt: number, now: number): void {
@@ -1121,13 +1245,18 @@ export class GameServer {
         if (pr.y <= groundY + 0.28) {
           pr.y = groundY + 0.28;
           pr.landedAt = now;
+          if (pr.kind === 'coconut' && pr.cookStartedAt !== null) {
+            // Landed fuse = cook time left, clamped: a well-cooked bomb
+            // pops almost on landing, a quick tap keeps the 1.6s fuse.
+            pr.landedFuseMs = coconutLandedFuseMs(pr.cookStartedAt, now);
+          }
           if (pr.kind === 'smoke') {
             this.projectiles.splice(i, 1);
             this.spawnSmokeCloud(pr.x, pr.y, pr.z, now);
             continue;
           }
         }
-      } else if (pr.kind === 'coconut' && now - pr.landedAt >= GAME_CONSTANTS.COCONUT_FUSE_MS) {
+      } else if (pr.kind === 'coconut' && now - pr.landedAt >= pr.landedFuseMs) {
         this.projectiles.splice(i, 1);
         this.explodeCoconut(pr, now);
       }
@@ -1164,7 +1293,7 @@ export class GameServer {
     });
   }
 
-  private explodeCoconut(pr: ProjectileEntity, now: number): void {
+  private explodeCoconut(pr: ProjectileEntity, now: number, inHand = false): void {
     const owner = this.playersById.get(pr.ownerId);
     const radius = GAME_CONSTANTS.COCONUT_RADIUS;
     this.npcManager.triggerStampede(pr.x, pr.z, radius + 9, now);
@@ -1173,6 +1302,7 @@ export class GameServer {
       radius, knockDirX: 0, knockDirZ: 0, knockPower: 0,
       concussionRadius: GAME_CONSTANTS.CONCUSSION_RADIUS,
       concussionMs: GAME_CONSTANTS.CONCUSSION_MS,
+      inHand,
     });
 
     // Players (self-damage included; burrowed crabs are safe underground.
@@ -1872,6 +2002,7 @@ export class GameServer {
       victim.smokeStartAt = null;
       victim.smokePackId = null;
       victim.smokeBuffUntil = 0;
+      victim.coconutCookStartedAt = null; // lit bomb is lost with the crab
       victim.reloadStartAt = null;
       victim.respawnAt = now + GAME_CONSTANTS.RESPAWN_DELAY_MS;
 
@@ -2193,6 +2324,9 @@ export class GameServer {
     this.projectiles = [];
     this.smokeClouds = [];
     for (const player of this.playersById.values()) {
+      player.coconutCookStartedAt = null; // lit bombs fizzle at round end
+    }
+    for (const player of this.playersById.values()) {
       if (player.joined && !player.alive) this.spawnPlayer(player);
     }
   }
@@ -2380,6 +2514,7 @@ export class GameServer {
     );
     this.updateRounds(now);
     this.updateGolden(now);
+    this.updateCoconutCooking(now);
     this.updateProjectiles(dt, now);
     this.updateKraken(now);
     this.updatePredatorSeagulls(now);
@@ -2607,7 +2742,8 @@ export class GameServer {
           (Math.min(5, Math.ceil(player.wantedHeat)) << 3) |
           (player.shellIdx << 6) |
           (player.hatIdx << 9) |
-          (player.isDevil ? 4096 : 0),
+          (player.isDevil ? 4096 : 0) |
+          (player.coconutCookStartedAt !== null ? 8192 : 0),
       ];
       if (player.chatText) wire.push(player.chatText);
       crabs.push(wire);
@@ -2746,8 +2882,11 @@ export class GameServer {
             wantedStars: Math.min(5, Math.ceil(player.wantedHeat)),
             streak: now < player.streakExpiresAt || player.streakPausedRemainingMs > 0 ? player.streak : 0,
             isKing: player.id === this.kingId,
-            karma: player.karma,
             isDevil: player.isDevil,
+            coconutCookMs:
+              player.coconutCookStartedAt !== null
+                ? Math.max(0, GAME_CONSTANTS.COCONUT_COOK_MS - (now - player.coconutCookStartedAt))
+                : 0,
           }
         : undefined;
 
