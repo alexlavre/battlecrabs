@@ -1084,6 +1084,72 @@ kbd {
 
 /* Clean GUI while dead: everything hides except the YOU DIED text
    (title, killed-by line, countdown). The camera gazes at the sky. */
+/* Cinematic join: letterbox + title only, HUD hidden until landing. */
+body.cinematic #hud > *:not(#cinematic-overlay),
+body.cinematic #blood-overlay,
+body.cinematic #damage-flash,
+body.cinematic #smoke-overlay,
+body.cinematic #concussion-overlay,
+body.cinematic #seagull-threat {
+  display: none !important;
+}
+.cinematic-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 28;
+  pointer-events: none;
+}
+.cinematic-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 9vh;
+  background: #000;
+}
+.cinematic-bar-top { top: 0; }
+.cinematic-bar-bottom { bottom: 0; }
+.cinematic-title {
+  position: absolute;
+  top: 38%;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: Fredoka, Nunito, sans-serif;
+  font-weight: 700;
+  font-size: clamp(3rem, 11vw, 8.5rem);
+  letter-spacing: 0.04em;
+  color: #fff7e8;
+  text-shadow: 0 6px 0 rgba(120, 30, 10, 0.85), 0 18px 44px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  transform: scale(2.6);
+}
+.cinematic-title.slam {
+  animation: cinematicSlam 3.6s cubic-bezier(0.16, 1.2, 0.3, 1) forwards;
+}
+@keyframes cinematicSlam {
+  0% { opacity: 0; transform: scale(2.6); }
+  10% { opacity: 1; transform: scale(1); }
+  78% { opacity: 1; transform: scale(1.04); }
+  100% { opacity: 0; transform: scale(1.08) translateY(-2vh); }
+}
+.cinematic-skip {
+  position: absolute;
+  bottom: 11vh;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-family: Nunito, sans-serif;
+  font-weight: 700;
+  font-size: 0.85rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(255, 247, 232, 0.75);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cinematic-title.slam { animation-duration: 1.4s; }
+}
+
 body.dead #hud > *:not(#you-died-overlay),
 body.dead #blood-overlay,
 body.dead #damage-flash,

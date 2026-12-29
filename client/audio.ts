@@ -665,6 +665,101 @@ export class SoundManager {
     noise.start(now); noise.stop(now + 0.24);
   }
 
+  /** Cinematic join: long camera-swoop whoosh (bandpass sweep down). */
+  public playCinematicWhoosh(): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.Q.value = 1.1;
+    filter.frequency.setValueAtTime(2400, now);
+    filter.frequency.exponentialRampToValueAtTime(320, now + 2.4);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.exponentialRampToValueAtTime(0.22, now + 0.5);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
+    noise.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 2.7);
+  }
+
+  /** Cinematic join: BATTLECRABS title slam sting (low boom + brass hit). */
+  public playTitleSting(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const boom = this.ctx.createOscillator();
+    const boomG = this.ctx.createGain();
+    boom.type = 'sine';
+    boom.frequency.setValueAtTime(120, now);
+    boom.frequency.exponentialRampToValueAtTime(38, now + 0.7);
+    boomG.gain.setValueAtTime(0.5, now);
+    boomG.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+    boom.connect(boomG); boomG.connect(this.ctx.destination);
+    boom.start(now); boom.stop(now + 0.85);
+    [196, 261.63, 392, 523.25].forEach((f) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now);
+      g.gain.setValueAtTime(0.07, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(now); osc.stop(now + 0.95);
+    });
+  }
+
+  /** Cinematic join: canopy flutter while descending. */
+  public playParachuteFlutter(): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 900;
+    const lfo = this.ctx.createOscillator();
+    const lfoG = this.ctx.createGain();
+    lfo.frequency.value = 11;
+    lfoG.gain.value = 0.05;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.exponentialRampToValueAtTime(0.09, now + 0.4);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.4);
+    lfo.connect(lfoG); lfoG.connect(g.gain);
+    noise.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 3.5);
+    lfo.start(now); lfo.stop(now + 3.5);
+  }
+
+  /** Cinematic join: soft sand landing thump. */
+  public playLandingThump(): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(95, now);
+    osc.frequency.exponentialRampToValueAtTime(45, now + 0.28);
+    g.gain.setValueAtTime(0.42, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.35);
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 700;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.2, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.25);
+  }
+
   /** Coconut cook tick; urgency 0..1 raises pitch as the 3s fuse burns. */
   public playCookTick(urgency: number): void {
     if (this.muted || !this.ctx) return;

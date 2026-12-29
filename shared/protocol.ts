@@ -13,6 +13,7 @@ export type CrabActionState =
   | 'smoking'
   | 'burrowed'
   | 'knife_slash'
+  | 'parachuting'
   | 'dead';
 
 export type WeaponVisualState = 'hidden' | 'pistol' | 'shotgun' | 'knife';
@@ -35,12 +36,13 @@ export type HitZone = 'head' | 'body' | 'limb';
 // flags: bit0 cigarette-buffed, bit1 King Crab, bit2 golden crab,
 // bits3-5 reserved (was wanted stars, removed), bits6-8 shell, bits9-11 hat,
 // bit12 THE DEVIL (karma transformation), bit13 cooking a coconut bomb
-// (held in claw, fuse lit; visible tell for everyone).
+// (held in claw, fuse lit; visible tell for everyone), bit14 parachuting
+// (cinematic join drop; spawn-protected, canopy visible to everyone).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
   'idle', 'walk', 'panic', 'jump', 'roll', 'cover', 'dig', 'talk', 'wade',
-  'bury_gun', 'loot_box', 'smoking', 'burrowed', 'knife_slash', 'dead',
+  'bury_gun', 'loot_box', 'smoking', 'burrowed', 'knife_slash', 'parachuting', 'dead',
 ];
 export const WEAPON_STATE_ORDER: WeaponVisualState[] = ['hidden', 'pistol', 'shotgun', 'knife'];
 
@@ -125,6 +127,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     hatIdx: ((c[10] ?? 0) >> 9) & 7,
     isDevil: ((c[10] ?? 0) & 4096) === 4096,
     coconutCooking: ((c[10] ?? 0) & 8192) === 8192,
+    parachuting: ((c[10] ?? 0) & 16384) === 16384,
     chatText: c[11],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
@@ -222,6 +225,8 @@ export interface CrabSnapshot {
   isDevil: boolean;
   /** Holding [H]: coconut bomb lit and cooking in the claw. */
   coconutCooking: boolean;
+  /** Cinematic join drop: canopy out, spawn-protected until landing. */
+  parachuting: boolean;
   chatText?: string;
 }
 
@@ -357,6 +362,8 @@ export interface SelfPlayerState {
   isDevil: boolean;
   /** Ms left before the held coconut explodes in hand; 0 = not cooking. */
   coconutCookMs: number;
+  /** Cinematic-join spawn protection left; >0 = cannot be damaged. */
+  spawnProtectionMs: number;
 }
 
 export interface ShotEvent {
@@ -704,6 +711,8 @@ export type ServerMessage =
       spawn: { x: number; y: number; z: number };
       onlinePlayers: number;
       npcCount: number;
+      /** >0 on initial join: play the cinematic drop for this long. */
+      cinematicMs: number;
     }
   | {
       type: 'lobby_info';
@@ -771,12 +780,17 @@ export type ClientMessage =
       tauntIdx: number;
     }
   | {
+      // Cinematic join finished (landed or skipped): ends spawn
+      // protection early. Server also hard-caps protection by time.
+      type: 'cinematic_done';
+    }
+  | {
       type: 'input';
       x: number;
       y: number;
       z: number;
       rotY: number;
-      state: 'idle' | 'walk' | 'jump' | 'roll' | 'cover';
+      state: 'idle' | 'walk' | 'jump' | 'roll' | 'cover' | 'parachuting';
     }
   | {
       type: 'shoot';

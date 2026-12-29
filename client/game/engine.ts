@@ -60,6 +60,8 @@ export interface HudUpdateData {
   coconutAiming: boolean; // holding [H], trajectory preview up
   coconutCookRemainingMs: number; // ms until it explodes in hand
   eatingFood: 'seaweed' | 'starfish' | null;
+  cinematicActive: boolean; // initial-join cinematic: HUD hidden, letterbox up
+  cinematicTitle: boolean; // title slam phase of the cinematic
 }
 
 export interface EngineCallbacks {
@@ -228,6 +230,14 @@ export class BattleCrabsEngine {
   private lastParticleTick = 0;
   private lastHeartbeatAt = 0;
   private prevAlive = false;
+  // Cinematic join (initial join only): swoop -> title -> parachute drop.
+  private cinematicStartedAt = 0;
+  private cinematicDurationMs = 0;
+  private cinematicGroundY = 0;
+  private cinematicSpawnX = 0;
+  private cinematicSpawnZ = 0;
+  private cinematicTitlePlayed = false;
+  private cinematicFlutterPlayed = false;
   private prevBurrowed = false;
   private prevReloading = false;
   private rafId = 0;
@@ -349,6 +359,11 @@ export class BattleCrabsEngine {
   private onKeyDown = (e: KeyboardEvent): void => {
     if (!this.joined) return;
     if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
+    if (this.cinematicActive) {
+      // Any key skips (small grace so the join keystroke cannot).
+      if (performance.now() - this.cinematicStartedAt > 300) this.finishCinematic(true);
+      return;
+    }
 
     this.sound.unlock();
     this.keys.add(e.code);
@@ -476,7 +491,54 @@ export class BattleCrabsEngine {
   }
 
   private isActionLocked(): boolean {
-    return this.isChannelLocked() || this.coconutAiming;
+    return this.isChannelLocked() || this.coconutAiming || this.cinematicStartedAt > 0;
+  }
+
+  private get cinematicActive(): boolean {
+    return this.cinematicStartedAt > 0;
+  }
+
+  private cinematicT(now: number): number {
+    if (!this.cinematicActive) return 1;
+    return Math.max(0, Math.min(1, (now - this.cinematicStartedAt) / this.cinematicDurationMs));
+  }
+
+  /** Landing (natural or skipped): hand control over, end protection. */
+  private finishCinematic(skipped: boolean): void {
+    if (!this.cinematicActive) return;
+    this.cinematicStartedAt = 0;
+    this.py = this.cinematicGroundY;
+    this.px = this.cinematicSpawnX;
+    this.pz = this.cinematicSpawnZ;
+    this.vy = 0;
+    this.grounded = true;
+    // Face the island centre for the first gameplay frame.
+    this.camYaw = Math.atan2(this.px, this.pz);
+    this.camPitch = 0.36;
+    this.pRotY = Math.atan2(-this.px, -this.pz);
+    const myCrab = this.playerId ? this.crabs.get(this.playerId) : null;
+    if (myCrab) {
+      myCrab.root.position.set(this.px, this.py, this.pz);
+      myCrab.state = 'idle';
+      myCrab.parachuting = false;
+      myCrab.triggerLandSquash(skipped ? 0.45 : 0.9);
+    }
+    this.particles.spawnSandPuff(this.px, this.py, this.pz, skipped ? 5 : 12, 1.15);
+    this.sound.playLandingThump();
+    this.network.send({ type: 'cinematic_done' });
+    this.network.send({
+      type: 'input',
+      x: Math.round(this.px * 100) / 100,
+      y: Math.round(this.py * 100) / 100,
+      z: Math.round(this.pz * 100) / 100,
+      rotY: Math.round(this.pRotY * 100) / 100,
+      state: 'idle',
+    });
+    this.callbacks.onFeedEvent(
+      'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
+      'info'
+    );
+    this.emitHud();
   }
 
   /** Easter-egg cigarette buff active (server-timed). */
@@ -742,6 +804,10 @@ export class BattleCrabsEngine {
   private onMouseDown = (e: MouseEvent): void => {
     if (!this.joined) return;
     this.sound.unlock();
+    if (this.cinematicActive) {
+      if (performance.now() - this.cinematicStartedAt > 300) this.finishCinematic(true);
+      return;
+    }
 
     if (e.button === 0) {
       // First click while unlocked ONLY captures mouse view — never accidentally fires the weapon!
@@ -1041,10 +1107,28 @@ export class BattleCrabsEngine {
         this.killedByBanner = null;
         this.killedByName = null;
         this.killedByWeapon = null;
-        this.callbacks.onFeedEvent(
-          'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
-          'info'
-        );
+        if (msg.cinematicMs > 0) {
+          // Initial join only (server sends 0 on rejoin; respawn and
+          // round starts never come through welcome). Spawn arrives
+          // already at drop altitude; ground is DROP_HEIGHT below it.
+          this.cinematicDurationMs = this.reducedMotion
+            ? GAME_CONSTANTS.CINEMATIC_JOIN_REDUCED_MS
+            : msg.cinematicMs;
+          this.cinematicStartedAt = performance.now();
+          this.cinematicSpawnX = msg.spawn.x;
+          this.cinematicSpawnZ = msg.spawn.z;
+          this.cinematicGroundY = msg.spawn.y - GAME_CONSTANTS.CINEMATIC_DROP_HEIGHT;
+          this.py = msg.spawn.y;
+          this.grounded = false;
+          this.cinematicTitlePlayed = false;
+          this.cinematicFlutterPlayed = false;
+          this.sound.playCinematicWhoosh();
+        } else {
+          this.callbacks.onFeedEvent(
+            'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
+            'info'
+          );
+        }
         this.emitHud();
         break;
       }
@@ -1162,6 +1246,7 @@ export class BattleCrabsEngine {
       crab.buryProgress = snap.buryProgress;
       crab.smokeBuffed = snap.smokeBuffed;
       crab.coconutCooking = snap.coconutCooking;
+      crab.parachuting = snap.parachuting;
       crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden, snap.isDevil);
       // Devil: wings/horns/embers only, no overhead label (by design).
       const taunt = this.tauntBubbles.get(snap.id);
@@ -1181,6 +1266,7 @@ export class BattleCrabsEngine {
         snap.state === 'smoking' ||
         snap.state === 'burrowed' ||
         snap.state === 'knife_slash' ||
+        snap.state === 'parachuting' ||
         snap.state === 'dig' ||
         snap.state === 'talk'
       ) {
@@ -2204,6 +2290,53 @@ export class BattleCrabsEngine {
   private updateLocalPlayer(dt: number, now: number): void {
     if (!this.joined || !this.selfState?.alive || !this.playerId) return;
 
+    // Cinematic join drop: hang high during the swoop/title, then
+    // descend under canopy to the spawn. Position is reported at
+    // 20Hz like normal input (state 'parachuting') so other players
+    // watch the descent; the server clamps drift to the spawn anchor
+    // and altitude to the drop height while protection runs.
+    if (this.cinematicActive) {
+      const t = this.cinematicT(now);
+      if (!this.cinematicTitlePlayed && t >= 0.12) {
+        this.cinematicTitlePlayed = true;
+        this.sound.playTitleSting();
+      }
+      if (!this.cinematicFlutterPlayed && t >= 0.34) {
+        this.cinematicFlutterPlayed = true;
+        this.sound.playParachuteFlutter();
+      }
+      const dropT = Math.max(0, Math.min(1, (t - 0.32) / 0.65));
+      const dropEase = dropT * dropT * (3 - 2 * dropT);
+      const height = GAME_CONSTANTS.CINEMATIC_DROP_HEIGHT * (1 - dropEase);
+      // Gentle pendulum drift around the spawn point.
+      const sway = Math.sin(now / 620) * 1.1 * (1 - dropEase * 0.6);
+      const swayZ = Math.cos(now / 740) * 0.8 * (1 - dropEase * 0.6);
+      this.px = this.cinematicSpawnX + sway;
+      this.pz = this.cinematicSpawnZ + swayZ;
+      this.py = this.cinematicGroundY + height;
+      this.pRotY = Math.atan2(-this.cinematicSpawnX, -this.cinematicSpawnZ);
+      const myCrab = this.crabs.get(this.playerId);
+      if (myCrab) {
+        myCrab.root.position.set(this.px, this.py, this.pz);
+        myCrab.root.rotation.y = this.pRotY;
+        myCrab.state = 'parachuting';
+        myCrab.parachuting = true;
+      }
+      if (now - this.lastNetSend >= 50) {
+        this.lastNetSend = now;
+        this.network.send({
+          type: 'input',
+          x: Math.round(this.px * 100) / 100,
+          y: Math.round(this.py * 100) / 100,
+          z: Math.round(this.pz * 100) / 100,
+          rotY: Math.round(this.pRotY * 100) / 100,
+          state: 'parachuting',
+        });
+      }
+      if (t >= 1) this.finishCinematic(false);
+      return;
+    }
+
     const isLocked = this.isChannelLocked();
     const isRolling = !isLocked && !this.coconutAiming && now < this.rollEndTime;
     const move = this.getInputMoveDirection();
@@ -2445,6 +2578,55 @@ export class BattleCrabsEngine {
       return;
     }
 
+    if (this.cinematicActive) {
+      // Keyframed swoop: volcano -> wide beach/NPC crowd -> dive to the
+      // descending crab -> settle behind it for the handover. Reduced
+      // motion starts at the wide shot and moves half as far.
+      const t = this.cinematicT(now);
+      const sx = this.cinematicSpawnX;
+      const sz = this.cinematicSpawnZ;
+      const gy = this.cinematicGroundY;
+      const outX = sx === 0 && sz === 0 ? 0 : sx / Math.max(1, Math.hypot(sx, sz));
+      const outZ = sx === 0 && sz === 0 ? 1 : sz / Math.max(1, Math.hypot(sx, sz));
+      const keys: Array<{ t: number; pos: [number, number, number]; look: [number, number, number] }> =
+        this.reducedMotion
+          ? [
+              { t: 0, pos: [sx + outX * 34, gy + 20, sz + outZ * 34], look: [sx, gy + 8, sz] },
+              { t: 0.6, pos: [sx + outX * 18, gy + 11, sz + outZ * 18], look: [this.px, this.py + 1, this.pz] },
+              { t: 1, pos: [sx + outX * 8.2, gy + 4.4, sz + outZ * 8.2], look: [sx, gy + 1.4, sz] },
+            ]
+          : [
+              { t: 0, pos: [-58, 40, -28], look: [-108, 26, -62] }, // volcano
+              { t: 0.3, pos: [52, 34, 58], look: [0, 3, 0] }, // beach + crowd
+              { t: 0.58, pos: [sx + outX * 30, gy + 22, sz + outZ * 30], look: [this.px, this.py + 1, this.pz] },
+              { t: 0.85, pos: [sx + outX * 14, gy + 8, sz + outZ * 14], look: [this.px, this.py + 1, this.pz] },
+              { t: 1, pos: [sx + outX * 8.2, gy + 4.4, sz + outZ * 8.2], look: [sx, gy + 1.4, sz] },
+            ];
+      let a = keys[0];
+      let b = keys[keys.length - 1];
+      for (let i = 0; i < keys.length - 1; i++) {
+        if (t >= keys[i].t && t <= keys[i + 1].t) {
+          a = keys[i];
+          b = keys[i + 1];
+          break;
+        }
+      }
+      const span = Math.max(0.0001, b.t - a.t);
+      const raw = Math.max(0, Math.min(1, (t - a.t) / span));
+      const e = raw * raw * (3 - 2 * raw);
+      this.env.camera.position.set(
+        a.pos[0] + (b.pos[0] - a.pos[0]) * e,
+        a.pos[1] + (b.pos[1] - a.pos[1]) * e,
+        a.pos[2] + (b.pos[2] - a.pos[2]) * e
+      );
+      this.env.camera.lookAt(
+        a.look[0] + (b.look[0] - a.look[0]) * e,
+        a.look[1] + (b.look[1] - a.look[1]) * e,
+        a.look[2] + (b.look[2] - a.look[2]) * e
+      );
+      return;
+    }
+
     // Call of Duty low-health dizzy sway & rhythmic heartbeat when injured!
     let dizzyIntensity = 0;
     if (this.selfState && this.selfState.alive && this.selfState.hp < this.selfState.maxHp) {
@@ -2608,6 +2790,8 @@ export class BattleCrabsEngine {
       coconutAiming: this.coconutAiming,
       coconutCookRemainingMs: this.coconutCookRemainingMs(now),
       eatingFood: this.nearbyFood,
+      cinematicActive: this.cinematicActive,
+      cinematicTitle: this.cinematicActive && this.cinematicT(now) >= 0.12 && this.cinematicT(now) < 0.62,
     });
   }
 
@@ -2798,7 +2982,7 @@ export class BattleCrabsEngine {
     this.env.renderer.render(this.env.scene, this.env.camera);
 
     // Smoothly keep stamina bar & roll cooldown UI updated at 60fps
-    if (this.joined && (this.coconutAiming || this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60 || this.currentConcussion(now) > 0)) {
+    if (this.joined && (this.cinematicActive || this.coconutAiming || this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60 || this.currentConcussion(now) > 0)) {
       this.emitHud();
     }
   };

@@ -119,6 +119,11 @@ interface PlayerEntity {
 
   // Last leaderboard version this client received; leaderboard is only
   // re-sent when it changes (it was ~90B x 20Hz x every client before).
+  // Cinematic join: spawn protection + drop window (initial join only).
+  spawnProtectionUntil: number;
+  cinematicUntil: number;
+  cinematicAnchorX: number;
+  cinematicAnchorZ: number;
   sentLeaderboardVersion: number;
   sentRosterVersion: number;
 }
@@ -580,6 +585,10 @@ export class GameServer {
       prevZ: spawn.z,
       moveSpeed: 0,
       speedSamples: [],
+      spawnProtectionUntil: 0,
+      cinematicUntil: 0,
+      cinematicAnchorX: spawn.x,
+      cinematicAnchorZ: spawn.z,
       sentLeaderboardVersion: -1,
       sentRosterVersion: -1,
     };
@@ -610,8 +619,20 @@ export class GameServer {
   }
 
   private handleMessage(player: PlayerEntity, msg: ClientMessage, now: number): void {
+    // Cinematic join: only position updates (the drop) and the landing
+    // report get through. No shooting/knife/throwing from the parachute,
+    // and protection (damagePlayer) means nobody can farm the drop.
+    if (
+      now < player.cinematicUntil &&
+      msg.type !== 'input' &&
+      msg.type !== 'cinematic_done' &&
+      msg.type !== 'join'
+    ) {
+      return;
+    }
     switch (msg.type) {
       case 'join': {
+        const firstJoin = !player.joined;
         const wasEmpty = this.getJoinedPlayerCount() === 0;
         player.name = sanitizeName(msg.name);
         // Cosmetics are client-trusted (localStorage progression); the
@@ -628,7 +649,7 @@ export class GameServer {
           // Fresh island: restart the round clock for the first player.
           this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
         }
-        this.spawnPlayer(player);
+        this.spawnPlayer(player, firstJoin, now);
         this.send(player.ws, {
           type: 'welcome',
           playerId: player.id,
@@ -636,7 +657,19 @@ export class GameServer {
           spawn: { x: round2(player.x), y: round2(player.y), z: round2(player.z) },
           onlinePlayers: this.getJoinedPlayerCount(),
           npcCount: GAME_CONSTANTS.NPC_COUNT,
+          cinematicMs: firstJoin ? GAME_CONSTANTS.CINEMATIC_JOIN_MS : 0,
         });
+        break;
+      }
+
+      case 'cinematic_done': {
+        // Landed or skipped: protection ends now, crab is on the sand.
+        if (player.cinematicUntil > 0) {
+          player.cinematicUntil = 0;
+          player.spawnProtectionUntil = 0;
+          player.y = getTerrainHeight(player.x, player.z);
+          if (player.state === 'parachuting') player.state = 'idle';
+        }
         break;
       }
 
@@ -688,6 +721,20 @@ export class GameServer {
           targetZ = player.z + (dz / stepDist) * maxStep;
         }
 
+        // Cinematic drop: the crab may report parachute altitude, but
+        // only near its spawn anchor, so protection cannot be spent
+        // teleporting across the island.
+        const inCinematic = now < player.cinematicUntil;
+        if (inCinematic) {
+          const adx = targetX - player.cinematicAnchorX;
+          const adz = targetZ - player.cinematicAnchorZ;
+          const adist = Math.hypot(adx, adz);
+          const maxDrift = 14;
+          if (adist > maxDrift) {
+            targetX = player.cinematicAnchorX + (adx / adist) * maxDrift;
+            targetZ = player.cinematicAnchorZ + (adz / adist) * maxDrift;
+          }
+        }
         const resolved = resolveWorldBoundsAndCollisions(
           targetX,
           targetZ,
@@ -697,7 +744,8 @@ export class GameServer {
 
         player.x = resolved.x;
         player.z = resolved.z;
-        player.y = Math.max(groundY, Math.min(groundY + 4.5, msg.y));
+        const maxY = groundY + (inCinematic ? GAME_CONSTANTS.CINEMATIC_DROP_HEIGHT + 2 : 4.5);
+        player.y = Math.max(groundY, Math.min(maxY, msg.y));
         player.rotY = Number.isFinite(msg.rotY) ? msg.rotY : player.rotY;
 
         if (
@@ -724,7 +772,9 @@ export class GameServer {
           player.lastAcceptedRollAt = now;
         }
 
-        if (player.emoteType === 'dig' && now < player.emoteUntil) {
+        if (inCinematic && msg.state === 'parachuting') {
+          player.state = 'parachuting';
+        } else if (player.emoteType === 'dig' && now < player.emoteUntil) {
           player.state = 'dig';
         } else if (msg.state === 'idle' && groundY < 0.08 && player.y <= groundY + 0.15) {
           player.state = 'wade';
@@ -964,7 +1014,7 @@ export class GameServer {
     }
   }
 
-  private spawnPlayer(player: PlayerEntity): void {
+  private spawnPlayer(player: PlayerEntity, cinematic = false, now = Date.now()): void {
     const pos = findSafeBeachSpawn();
     player.alive = true;
     player.hp = GAME_CONSTANTS.CRAB_MAX_HP;
@@ -976,7 +1026,15 @@ export class GameServer {
     player.z = pos.z;
     player.rotY = Math.random() * Math.PI * 2;
     player.scale = randomScale();
-    player.state = 'idle';
+    player.state = cinematic ? 'parachuting' : 'idle';
+    // Cinematic join only: start high over the spawn under a canopy,
+    // protected until landing/skip (hard-capped). Respawn and round
+    // starts call this without the flag and spawn normally.
+    player.cinematicUntil = cinematic ? now + GAME_CONSTANTS.CINEMATIC_JOIN_MS + 600 : 0;
+    player.spawnProtectionUntil = cinematic ? now + GAME_CONSTANTS.CINEMATIC_PROTECTION_MS : 0;
+    player.cinematicAnchorX = pos.x;
+    player.cinematicAnchorZ = pos.z;
+    if (cinematic) player.y = pos.y + GAME_CONSTANTS.CINEMATIC_DROP_HEIGHT;
     player.weapon = 'hidden';
     player.ammo = GAME_CONSTANTS.PISTOL_MAG_SIZE;
     player.maxAmmo = GAME_CONSTANTS.PISTOL_MAG_SIZE;
@@ -2187,6 +2245,8 @@ export class GameServer {
     headshot?: boolean
   ): void {
     if (!victim.alive) return;
+    // Cinematic-join spawn protection: the drop cannot be farmed.
+    if (now < victim.spawnProtectionUntil) return;
     this.cancelSmokeChannel(victim); // getting shot interrupts smoking
     victim.hp = Math.max(0, victim.hp - damage);
     victim.lastDamagedAt = now;
@@ -2425,7 +2485,9 @@ export class GameServer {
   }
 
   private spawnPredatorSeagull(now: number): void {
-    const alivePlayers = Array.from(this.playersById.values()).filter((p) => p.joined && p.alive);
+    const alivePlayers = Array.from(this.playersById.values()).filter(
+      (p) => p.joined && p.alive && now >= p.spawnProtectionUntil
+    );
     const devilPlayers = alivePlayers.filter((pl) => pl.isDevil);
     const playerChance = Math.min(
       GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX,
@@ -2793,7 +2855,7 @@ export class GameServer {
           (GAME_CONSTANTS.VOLCANO_ROCK_COUNT_MAX - GAME_CONSTANTS.VOLCANO_ROCK_COUNT_MIN + 1)
       );
     const alivePlayers = Array.from(this.playersById.values()).filter(
-      (pl) => pl.joined && pl.alive
+      (pl) => pl.joined && pl.alive && now >= pl.spawnProtectionUntil
     );
     let lastImpactAt = now;
     for (let i = 0; i < count; i++) {
@@ -2972,6 +3034,14 @@ export class GameServer {
         player.chatText = undefined;
       }
 
+      // Cinematic hard cap: if the client never reported landing,
+      // the drop ends here and protection expires on schedule.
+      if (player.cinematicUntil > 0 && now >= player.cinematicUntil) {
+        player.cinematicUntil = 0;
+        player.y = getTerrainHeight(player.x, player.z);
+        if (player.state === 'parachuting') player.state = 'idle';
+      }
+
       if (!player.alive) {
         player.waterSince = null;
         if (now >= player.respawnAt) {
@@ -2983,7 +3053,7 @@ export class GameServer {
       // Kraken easter egg: continuous time in water (wading counts,
       // leaving the water resets the timer). Each entry re-rolls the
       // 2-5s reaction threshold.
-      if (getTerrainHeight(player.x, player.z) < GAME_CONSTANTS.KRAKEN_DEPTH && now >= player.burrowUntil) {
+      if (getTerrainHeight(player.x, player.z) < GAME_CONSTANTS.KRAKEN_DEPTH && now >= player.burrowUntil && now >= player.spawnProtectionUntil) {
         if (player.waterSince === null) {
           player.waterSince = now;
           player.krakenThresholdMs = rollKrakenThresholdMs();
@@ -3146,7 +3216,8 @@ export class GameServer {
           (player.shellIdx << 6) |
           (player.hatIdx << 9) |
           (player.isDevil ? 4096 : 0) |
-          (player.coconutCookStartedAt !== null ? 8192 : 0),
+          (player.coconutCookStartedAt !== null ? 8192 : 0) |
+          (player.state === 'parachuting' ? 16384 : 0),
       ];
       if (player.chatText) wire.push(player.chatText);
       crabs.push(wire);
@@ -3307,6 +3378,7 @@ export class GameServer {
               player.coconutCookStartedAt !== null
                 ? Math.max(0, GAME_CONSTANTS.COCONUT_COOK_MS - (now - player.coconutCookStartedAt))
                 : 0,
+            spawnProtectionMs: Math.max(0, player.spawnProtectionUntil - now),
           }
         : undefined;
 

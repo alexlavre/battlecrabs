@@ -133,6 +133,17 @@ export const GAME_CONSTANTS = {
   KNIFE_SHOW_MS: 380,
 
   RESPAWN_DELAY_MS: 8000, // YOU DIED sequence, then sky-gazing spectate countdown
+
+  // Cinematic join (initial join only, never respawn/round start):
+  // camera swoops volcano -> beach, BATTLECRABS title slams in, then
+  // the crab parachutes to its spawn. Server grants spawn protection
+  // for the whole drop so the landing cannot be farmed; skipping or
+  // landing ends protection early (cinematic_done), and the hard cap
+  // below bounds it even if the client never reports landing.
+  CINEMATIC_JOIN_MS: 7200,
+  CINEMATIC_JOIN_REDUCED_MS: 2200, // prefers-reduced-motion: short fade/drop
+  CINEMATIC_DROP_HEIGHT: 24, // units above spawn the crab starts its drop
+  CINEMATIC_PROTECTION_MS: 9000, // hard cap from join, incl. landing grace
   NPC_RESPAWN_DELAY_MS: 5500,
 
   PLAYER_KILL_POINTS: 5,

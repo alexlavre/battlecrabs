@@ -281,6 +281,51 @@ function buildDevilGear(): THREE.Group {
   return g;
 }
 
+// Cinematic-join parachute: striped canopy + strings, built once per
+// crab visual and only shown while state === 'parachuting'. Shared
+// geometries/materials; the canopy never LODs away (a descending crab
+// is a readable event for the whole beach).
+const canopyGeo = new THREE.SphereGeometry(1.55, 18, 8, 0, Math.PI * 2, 0, Math.PI * 0.52);
+canopyGeo.scale(1, 0.62, 1);
+const canopyMatA = createStylizedMaterial(0xe8433a, { roughness: 0.75, side: THREE.DoubleSide });
+const canopyMatB = createStylizedMaterial(0xf6ead2, { roughness: 0.75, side: THREE.DoubleSide });
+const stringMat = new THREE.MeshBasicMaterial({ color: 0x3a2c20 });
+const stringGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 4);
+stringGeo.translate(0, 0.5, 0);
+
+function buildParachute(): THREE.Group {
+  const g = new THREE.Group();
+  // Alternating gore panels: two half-canopies offset by a panel step.
+  for (let i = 0; i < 8; i++) {
+    const panel = new THREE.Mesh(
+      new THREE.SphereGeometry(1.55, 4, 8, (i / 8) * Math.PI * 2, Math.PI / 4, 0, Math.PI * 0.52),
+      i % 2 === 0 ? canopyMatA : canopyMatB
+    );
+    panel.scale.y = 0.62;
+    panel.castShadow = true;
+    g.add(panel);
+  }
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), canopyMatA);
+  cap.position.y = 0.94;
+  g.add(cap);
+  // Strings from canopy rim down to the claws.
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const rim = new THREE.Vector3(Math.cos(a) * 1.48, 0.12, Math.sin(a) * 1.48);
+    const hand = new THREE.Vector3(i % 2 === 0 ? -0.55 : 0.55, -1.55, 0.25);
+    const dir = hand.clone().sub(rim);
+    const len = dir.length();
+    const str = new THREE.Mesh(stringGeo, stringMat);
+    str.position.copy(rim);
+    str.scale.y = len;
+    str.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    g.add(str);
+  }
+  g.position.y = 2.35;
+  g.visible = false;
+  return g;
+}
+
 export class CrabVisual {
   public readonly root: THREE.Group;
   private readonly bodyPivot: THREE.Group;
@@ -298,6 +343,7 @@ export class CrabVisual {
   private readonly buryMound: THREE.Mesh;
   private readonly burrowMound: THREE.Mesh;
   private readonly groundShadow: THREE.Mesh;
+  private readonly parachute: THREE.Group;
 
   private chatSprite: THREE.Sprite | null = null;
   private currentChatText = '';
@@ -341,6 +387,7 @@ export class CrabVisual {
   public buryProgress = 0;
   public smokeBuffed = false;
   public coconutCooking = false; // lit coconut in the left claw (visible tell)
+  public parachuting = false; // cinematic-join drop (canopy visible to all)
   public isGolden = false;
   public isDevil = false;
   private ownShellMat: THREE.MeshStandardMaterial;
@@ -500,6 +547,9 @@ export class CrabVisual {
       this.rightLegs.push(rRig);
       this.detailParts.push(rRig.hip);
     }
+
+    this.parachute = buildParachute();
+    this.root.add(this.parachute);
 
     this.root.scale.setScalar(scale);
   }
@@ -830,6 +880,15 @@ export class CrabVisual {
       this.coconutInClaw.position.y = 0.34 + Math.sin(time * 18) * 0.02;
     }
 
+    const showChute = this.parachuting || this.state === 'parachuting';
+    this.parachute.visible = showChute;
+    if (showChute) {
+      // Gentle pendulum sway + canopy breathing while descending.
+      this.parachute.rotation.z = Math.sin(time * 1.7 + this.animPhase) * 0.09;
+      this.parachute.rotation.x = Math.cos(time * 1.35 + this.animPhase) * 0.06;
+      const breathe = 1 + Math.sin(time * 2.6) * 0.03;
+      this.parachute.scale.set(breathe, 1, breathe);
+    }
     this.burrowMound.visible = this.burrowDepth > 0.04;
     if (this.burrowMound.visible) {
       const rumble = Math.sin(time * 16) * 0.03 * this.burrowDepth;
@@ -885,7 +944,15 @@ export class CrabVisual {
     } else {
       this.rollAngle = 0;
 
-      if (this.state === 'jump') {
+      if (this.state === 'parachuting') {
+        // Claws up gripping the strings, legs dangling, slight sway.
+        this.bodyPivot.position.y = 0.56;
+        this.bodyPivot.rotation.z = Math.sin(time * 1.7 + this.animPhase) * 0.1;
+        this.leftClaw.rotation.x = -1.5;
+        this.leftClaw.rotation.z = -0.5;
+        this.rightClaw.rotation.x = -1.5;
+        this.rightClaw.rotation.z = 0.5;
+      } else if (this.state === 'jump') {
         this.bodyPivot.scale.set(0.94, 1.12, 0.94);
         this.leftClaw.rotation.x = -0.45;
         this.rightClaw.rotation.x = -0.45;
@@ -1001,8 +1068,8 @@ export class CrabVisual {
     }
 
     // Multi-axis articulated leg scuttling (clearly visible from behind AND sides!)
-    const stepAmp = isActuallyMoving && this.state !== 'roll' && this.state !== 'jump' ? 1.0 : 0.08;
-    const isAirborne = this.state === 'jump';
+    const stepAmp = isActuallyMoving && this.state !== 'roll' && this.state !== 'jump' && this.state !== 'parachuting' ? 1.0 : 0.08;
+    const isAirborne = this.state === 'jump' || this.state === 'parachuting';
     for (let i = 0; i < 3; i++) {
       const phaseL = this.animPhase + i * 2.1;
       const phaseR = this.animPhase + i * 2.1 + Math.PI;
