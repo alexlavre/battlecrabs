@@ -172,6 +172,11 @@ const confettiGeo = new THREE.PlaneGeometry(0.16, 0.26);
 const sparkleMat = new THREE.MeshBasicMaterial({ color: 0xffd94a });
 const coconutChunkMat = createToonMaterial(0x6b4423);
 
+// HDR-boosted emissive colors so muzzle flashes, sparks & tracers bloom through post-processing
+flashMat.color.multiplyScalar(4.5);
+sparkMat.color.multiplyScalar(3.2);
+tracerMat.color.multiplyScalar(3.0);
+
 export class ParticleSystem {
   private readonly group = new THREE.Group();
   private particles: Particle[] = [];

@@ -23,6 +23,7 @@ import { createIslandVisuals, type IslandVisuals } from './island';
 import { KrakenVisual } from './krakenMesh';
 import { ParticleSystem } from './particles';
 import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual, buildCoconutVisual, buildShotgunPickupVisual, buildSmokeBombVisual } from './pickupsMesh';
+import { createNatureDetail, type NatureDetail } from './nature';
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { PredatorSeagullVisual } from './seagullMesh';
 
@@ -173,6 +174,8 @@ export class BattleCrabsEngine {
   private prevBurrowed = false;
   private prevReloading = false;
   private rafId = 0;
+  private readonly nature: NatureDetail;
+  private damageFx = 0;
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.callbacks = callbacks;
@@ -180,6 +183,8 @@ export class BattleCrabsEngine {
     this.env = createWorldEnvironment(container);
     this.island = createIslandVisuals();
     this.env.scene.add(this.island.group);
+    this.nature = createNatureDetail();
+    this.env.scene.add(this.nature.group);
     this.particles = new ParticleSystem(this.env.scene);
 
     this.network = new NetworkClient({
@@ -2006,7 +2011,25 @@ export class BattleCrabsEngine {
     }
 
     this.particles.update(dt);
-    this.env.renderer.render(this.env.scene, this.env.camera);
+
+    // Wind-swept grass (parts around the player) + crisp player-centered shadows
+    if (this.joined) {
+      this.nature.update(timeSec, this.px, this.pz);
+      this.env.setShadowFocus(this.px, this.pz, 36);
+    } else {
+      this.nature.update(timeSec, 9999, 9999);
+      this.env.setShadowFocus(4, 4, 70);
+    }
+
+    // Smooth injury intensity for the post-processing grade (desaturate, red tint, edge blur)
+    let targetDamage = 0;
+    if (this.joined && this.selfState?.alive && this.selfState.maxHp > 0) {
+      const hpRatio = this.selfState.hp / this.selfState.maxHp;
+      if (hpRatio < 0.85) targetDamage = Math.min(1, (0.85 - hpRatio) / 0.7);
+    }
+    this.damageFx += (targetDamage - this.damageFx) * Math.min(1, dt * 5);
+
+    this.env.render(dt, this.damageFx, this.aimFactor);
 
     // Smoothly keep stamina bar & roll cooldown UI updated at 60fps
     if (this.joined && (this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60)) {

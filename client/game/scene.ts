@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PostFX } from './postfx';
 import { createStylizedMaterial } from './toonMaterials';
 
 interface CloudItem {
@@ -28,6 +29,8 @@ export interface WorldEnvironment {
   resize: () => void;
   /** Fog mutator: dense sea fog + shorter view distance. */
   setFoggy: (foggy: boolean) => void;
+  render: (dt: number, damage: number, aim: number) => void;
+  setShadowFocus: (x: number, z: number, span: number) => void;
 }
 
 export function createWorldEnvironment(container: HTMLElement): WorldEnvironment {
@@ -43,37 +46,40 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
   );
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    antialias: false, // MSAA handled by the HDR post-processing buffer
     powerPreference: 'high-performance',
   });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.07;
+  renderer.toneMappingExposure = 1.05;
   container.appendChild(renderer.domElement);
 
   // --- Atmospheric Golden-Hour Coastal Lighting ---
-  const hemiLight = new THREE.HemisphereLight(0xa3d7eb, 0x866345, 0.9);
+  // (Ambient now mostly comes from the image-based sky environment below)
+  const hemiLight = new THREE.HemisphereLight(0xa3d7eb, 0x866345, 0.55);
   scene.add(hemiLight);
 
   const sunDir = new THREE.Vector3(84, 46, 56);
-  const sunLight = new THREE.DirectionalLight(0xffe1b5, 2.45);
-  sunLight.position.copy(sunDir);
+  const sunOffset = sunDir.clone().normalize().multiplyScalar(120);
+  const sunLight = new THREE.DirectionalLight(0xffe1b5, 2.6);
+  sunLight.position.copy(sunOffset);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
-  sunLight.shadow.camera.near = 15;
+  sunLight.shadow.camera.near = 10;
   sunLight.shadow.camera.far = 260;
   const shadowSpan = 88;
   sunLight.shadow.camera.left = -shadowSpan;
   sunLight.shadow.camera.right = shadowSpan;
   sunLight.shadow.camera.top = shadowSpan;
   sunLight.shadow.camera.bottom = -shadowSpan;
-  sunLight.shadow.bias = -0.0004;
-  sunLight.shadow.normalBias = 0.03;
+  sunLight.shadow.bias = -0.00025;
+  sunLight.shadow.normalBias = 0.025;
   scene.add(sunLight);
+  scene.add(sunLight.target);
 
   // Cool marine rim-fill from opposite sea horizon
   const fillLight = new THREE.DirectionalLight(0x52a6c7, 0.62);
@@ -152,7 +158,10 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
         // Mie atmospheric sun halo & crisp solar orb
         col += vec3(1.0, 0.68, 0.32) * pow(sunDot, 5.0) * 0.38;
         col += vec3(1.0, 0.92, 0.7) * pow(sunDot, 42.0) * 0.62;
-        col = mix(col, vec3(1.0, 0.98, 0.9), smoothstep(0.9955, 0.998, sunDot));
+        col = mix(col, vec3(4.2, 3.7, 3.0), smoothstep(0.9955, 0.998, sunDot));
+
+        // Darker warm ground bounce below the horizon (used for image-based lighting)
+        col = mix(col, vec3(0.2, 0.16, 0.11), smoothstep(0.0, -0.3, dir.y));
 
         gl_FragColor = vec4(col, 1.0);
       }
@@ -290,13 +299,13 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
         // Physical Schlick Fresnel sky reflection on glancing angles
         float fresnel = pow(1.0 - max(dot(N, V), 0.0), 4.0);
         vec3 reflCol = mix(uSkyReflect, vec3(1.0, 0.84, 0.62), pow(max(dot(reflect(-V, N), uSunDir), 0.0), 3.0));
-        waterCol = mix(waterCol, reflCol, clamp(fresnel * 0.72, 0.0, 0.72));
+        waterCol = mix(waterCol, reflCol, clamp(fresnel * 0.5, 0.0, 0.5));
 
         // Sharp golden-hour sun sparkle glitter trail across the ocean!
         vec3 H = normalize(uSunDir + V);
         float specTight = pow(max(dot(N, H), 0.0), 140.0);
         float specBroad = pow(max(dot(N, H), 0.0), 22.0);
-        waterCol += vec3(1.0, 0.92, 0.7) * specTight * 1.65;
+        waterCol += vec3(1.0, 0.92, 0.7) * specTight * 3.4;
         waterCol += vec3(1.0, 0.78, 0.45) * specBroad * 0.28;
 
         // Subtle wind-swept open-water whitecaps
@@ -320,7 +329,7 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
 
         // Warm golden horizon haze blend
         float fogFactor = smoothstep(145.0, 420.0, dist);
-        waterCol = mix(waterCol, vec3(0.89, 0.82, 0.72), fogFactor);
+        waterCol = mix(waterCol, vec3(0.686, 0.604, 0.479), fogFactor);
 
         gl_FragColor = vec4(waterCol, alpha);
       }
@@ -455,6 +464,7 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
+    postfx.setSize(window.innerWidth, window.innerHeight);
   };
 
   const setFoggy = (foggy: boolean): void => {
@@ -464,5 +474,42 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
     camera.far = foggy ? 190 : 620;
     camera.updateProjectionMatrix();
   };
-  return { scene, renderer, camera, update, resize, setFoggy };
+
+  // --- Image-based lighting from the golden-hour sky (soft ambient + PBR reflections) ---
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(20, 48, 24), skyMat));
+  const envRT = pmrem.fromScene(envScene, 0.035, 0.1, 60);
+  scene.environment = envRT.texture;
+  scene.environmentIntensity = 0.9;
+  pmrem.dispose();
+
+  // --- Cinematic post-processing (HDR bloom, ACES, grade, vignette, grain) ---
+  const postfx = new PostFX(renderer, scene, camera);
+
+  const render = (dt: number, damage: number, aim: number) => {
+    postfx.render(dt, damage, aim);
+  };
+
+  /**
+   * Keeps a tight, crisp shadow frustum centered on the player (texel-snapped to avoid shimmer).
+   */
+  const setShadowFocus = (x: number, z: number, span: number) => {
+    const cam = sunLight.shadow.camera;
+    if (cam.right !== span) {
+      cam.left = -span;
+      cam.right = span;
+      cam.top = span;
+      cam.bottom = -span;
+      cam.updateProjectionMatrix();
+    }
+    const texel = (span * 2) / sunLight.shadow.mapSize.x;
+    const sx = Math.round(x / texel) * texel;
+    const sz = Math.round(z / texel) * texel;
+    sunLight.position.set(sx + sunOffset.x, sunOffset.y, sz + sunOffset.z);
+    sunLight.target.position.set(sx, 0, sz);
+    sunLight.target.updateMatrixWorld();
+  };
+
+  return { scene, renderer, camera, update, resize, setFoggy, render, setShadowFocus };
 }

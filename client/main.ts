@@ -437,16 +437,9 @@ function renderHud(data: HudUpdateData): void {
     const severity = Math.min(1, (0.85 - hpRatio) / 0.7);
     bloodOverlay.style.opacity = `${(severity * 0.96).toFixed(2)}`;
     bloodOverlay.classList.toggle('pulsing', hpRatio <= 0.55);
-    const blurPx = (severity * 1.65).toFixed(2);
-    const sat = (1 - severity * 0.42).toFixed(2);
-    container.style.filter = `blur(${blurPx}px) saturate(${sat}) contrast(${(
-      1 +
-      severity * 0.12
-    ).toFixed(2)})`;
   } else {
     bloodOverlay.style.opacity = '0';
     bloodOverlay.classList.remove('pulsing');
-    container.style.filter = 'none';
   }
 
   // Hold-E 3-Second Bury OR Ammo Box Loot OR Underground Burrow OR Reloading bar

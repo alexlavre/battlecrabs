@@ -55,6 +55,7 @@ export function buildAmmoBoxVisual(): { group: THREE.Group; ring: THREE.Mesh } {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+  ringMat.color.multiplyScalar(1.9);
   const ring = new THREE.Mesh(ringGeo, ringMat);
   ring.position.y = 0.06;
 
@@ -120,6 +121,7 @@ export function buildShotgunPickupVisual(): {
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+  ringMat.color.multiplyScalar(2.8);
   const ring = new THREE.Mesh(new THREE.RingGeometry(1.05, 1.38, 28), ringMat);
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.07;

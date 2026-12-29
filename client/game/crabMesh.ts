@@ -604,6 +604,7 @@ export class CrabVisual {
       this.hpCanvas.width = 160;
       this.hpCanvas.height = 28;
       this.hpTex = new THREE.CanvasTexture(this.hpCanvas);
+      this.hpTex.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.SpriteMaterial({
         map: this.hpTex,
         transparent: true,
@@ -699,6 +700,7 @@ export class CrabVisual {
     }
 
     const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
     // CRITICAL FIX: depthWrite: false + renderOrder: 10 prevents ocean transparency overlay artifact!
     const mat = new THREE.SpriteMaterial({
