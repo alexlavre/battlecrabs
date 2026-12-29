@@ -65,6 +65,31 @@ export type RosterWire = [string, string];
 // [id, x, y, z, rotY, stateIdx(0=perched,1=flying,2=mobbing), targetId, squawking(0|1), colorIdx]
 export type ParrotWire = [string, number, number, number, number, number, string, number, number];
 
+// ---- Island wildlife (ambient turtles, snakes, iguanas; killing them costs karma) ----
+export type AnimalKind = 'turtle' | 'snake' | 'iguana';
+export type AnimalState = 'idle' | 'walk' | 'hide' | 'flee';
+export const ANIMAL_KIND_ORDER: AnimalKind[] = ['turtle', 'snake', 'iguana'];
+export const ANIMAL_STATE_ORDER: AnimalState[] = ['idle', 'walk', 'hide', 'flee'];
+export const ANIMAL_NAMES: Record<AnimalKind, string> = {
+  turtle: 'sea turtle',
+  snake: 'sand snake',
+  iguana: 'iguana',
+};
+// [id, kindIdx, x, y, z, rotY, stateIdx, hp, maxHp]
+export type AnimalWire = [string, number, number, number, number, number, number, number, number];
+
+export interface AnimalSnapshot {
+  id: string;
+  kind: AnimalKind;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  state: AnimalState;
+  hp: number;
+  maxHp: number;
+}
+
 export interface RoundState {
   phase: 'playing' | 'intermission';
   roundNumber: number;
@@ -127,6 +152,13 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     state: pr[5] === 2 ? 'mobbing' : pr[5] === 1 ? 'flying' : 'perched',
     targetId: pr[6], squawking: pr[7] === 1, colorIdx: pr[8] ?? 0,
   }));
+  const animals: AnimalSnapshot[] = ((raw.animals ?? []) as AnimalWire[]).map((a) => ({
+    id: a[0],
+    kind: ANIMAL_KIND_ORDER[a[1]] ?? 'turtle',
+    x: a[2], y: a[3], z: a[4], rotY: a[5],
+    state: ANIMAL_STATE_ORDER[a[6]] ?? 'idle',
+    hp: a[7], maxHp: a[8],
+  }));
   const roster: RosterEntry[] | undefined = raw.roster
     ? (raw.roster as RosterWire[]).map((r) => ({ id: r[0], name: r[1] }))
     : undefined;
@@ -134,6 +166,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     type: 'snapshot',
     serverTime: raw.serverTime,
     crabs,
+    animals,
     seagulls,
     ammoBoxes,
     cigarettePacks,
@@ -333,8 +366,8 @@ export interface HitEvent {
   zone?: HitZone;
   /** True when a head-zone hit landed (pistol headshot / shotgun head pellet). */
   headshot?: boolean;
-  /** Victim was an animal (parrot/seagull): feather burst, -1 karma. */
-  animal?: 'parrot' | 'seagull';
+  /** Victim was an animal (parrot/seagull/wildlife): -1 karma on kill. */
+  animal?: 'parrot' | 'seagull' | AnimalKind;
   /** Attack direction (attacker -> victim) for directional blood spray. */
   dirX?: number;
   dirY?: number;
@@ -360,8 +393,8 @@ export interface KillEvent {
   devilBounty?: boolean;
   /** Killing blow struck the head zone. */
   headshot?: boolean;
-  /** Victim was an animal (parrot/seagull): 0 points, -1 karma. */
-  animal?: 'parrot' | 'seagull';
+  /** Victim was an animal (parrot/seagull/wildlife): 0 points, -1 karma. */
+  animal?: 'parrot' | 'seagull' | AnimalKind;
   /** Parrot color variant, for the feather burst. */
   animalColorIdx?: number;
   x: number;
@@ -614,6 +647,7 @@ export type ServerMessage =
       type: 'snapshot';
       serverTime: number;
       crabs: CrabSnapshot[];
+      animals: AnimalSnapshot[];
       seagulls: PredatorSeagullSnapshot[];
       ammoBoxes: AmmoBoxSnapshot[];
       cigarettePacks: CigarettePackSnapshot[];

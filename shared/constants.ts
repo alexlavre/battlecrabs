@@ -263,6 +263,7 @@ export const GAME_CONSTANTS = {
   PARROT_HIT_RADIUS: 0.8, // projectile hit sphere around the parrot body
   SEAGULL_HIT_RADIUS: 1.0, // projectile hit sphere around a predator gull
   ANIMAL_HP: 1, // parrots + seagulls: any weapon hit kills
+  WILDLIFE_RESPAWN_MS: 25000, // sea turtles, sand snakes, iguanas respawn
 } as const;
 
 export const DEVIL_SCREAMS = [
