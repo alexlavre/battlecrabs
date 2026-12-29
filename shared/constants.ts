@@ -143,8 +143,8 @@ export const GAME_CONSTANTS = {
   // ---- Arcade mega-pass -------------------------------------------------
   // Throwables. [G] smoke bomb, [H] coconut bomb (grenade).
   // Smoke bombs: 0 on spawn/respawn; must be picked up from ammo
-  // treasure boxes (+1 each) and at most 1 can be carried. The Smoke
-  // Party daily mutator is the exception: unlimited while it lasts.
+  // treasure boxes (+1 each) and at most 1 can be carried. No mutator
+  // exception: there is no unlimited-smoke mode anywhere.
   SMOKE_BOMB_START: 0,
   SMOKE_BOMB_MAX: 1, // max carry, reachable only via treasure boxes
   SMOKE_CLOUD_RADIUS: 6.5,
@@ -154,6 +154,7 @@ export const GAME_CONSTANTS = {
   THROW_UP_BOOST: 5.6,
   COCONUT_PICKUP_RANGE: 3.2,
   COCONUT_RESPAWN_MS: 45000,
+  COCONUT_RAIN_RESPAWN_MS: 8000, // Coconut Rain mutator pickup respawn
   // Hold [H] to aim: the trajectory preview follows the camera at fixed
   // throw speed, release throws along it. The bomb cooks from the moment
   // [H] is pressed: hold the full 3s and it explodes in your claw
@@ -230,13 +231,15 @@ export const GAME_CONSTANTS = {
   TAUNT_COOLDOWN_MS: 2500,
   TAUNT_RADIUS: 38,
 
-  // Karma -> THE DEVIL: killing this many innocent NPC crabs (golden
-  // crab and player kills do NOT count) transforms the killer into the
-  // devil until death: dark shell, horns, wings, embers, NPCs flee,
-  // seagulls prefer them, and whoever kills the devil earns the bounty.
-  // Karma + devil reset on death and on round start. The karma count is
-  // HIDDEN (never sent to the client); each innocent kill only flashes
-  // a "-1 karma" popup on the killer's screen.
+  // Karma -> THE DEVIL: killing this many ANIMALS (parrots and
+  // seagulls only; NPC crabs, golden crab and player kills do NOT
+  // count) transforms the killer into the devil until death: dark
+  // shell, horns, wings, embers, NPCs flee, seagulls prefer them, and
+  // whoever kills the devil earns the bounty. Animals have 1 HP (any
+  // weapon hit kills), pay 0 points and do not chain killstreaks:
+  // karma is the price. Karma + devil reset on death and round start.
+  // The karma count is HIDDEN (never sent to the client); each animal
+  // kill only flashes a "-1 karma" popup on the killer's screen.
   KARMA_DEVIL_THRESHOLD: 2,
   DEVIL_BOUNTY_POINTS: 10, // bonus on top of the normal player-kill points
   DEVIL_FLEE_RADIUS: 16, // NPCs panic-flee a devil inside this radius
@@ -245,8 +248,9 @@ export const GAME_CONSTANTS = {
   // Parrot NPCs: perch on palms/rocks/shipwreck mast, fly between
   // perches, and mob any player they SEE with a gun exposed (pistol or
   // shotgun out; smoke breaks line of sight), orbiting and squawking
-  // until the gun is hidden/buried. Parrots are not hittable: shots
-  // pass through them (they are witnesses, not targets).
+  // until the gun is hidden/buried. Parrots ARE hittable now (1 HP):
+  // silencing the snitch costs -1 karma. A replacement parrot flies
+  // in after PARROT_RESPAWN_MS.
   PARROT_COUNT: 6,
   PARROT_DETECT_RADIUS: 14,
   PARROT_ORBIT_RADIUS: 3.5,
@@ -255,15 +259,15 @@ export const GAME_CONSTANTS = {
   PARROT_FLY_SPEED: 13,
   PARROT_SQUAWK_MIN_MS: 900,
   PARROT_SQUAWK_MAX_MS: 1400,
-
-  // Ambient island wildlife (sea turtles, sand snakes, iguanas). Killing
-  // them also stains karma (-1 karma popup, counts toward THE DEVIL).
-  WILDLIFE_RESPAWN_MS: 25000,
+  PARROT_RESPAWN_MS: 30000, // replacement parrot flies in after a kill
+  PARROT_HIT_RADIUS: 0.8, // projectile hit sphere around the parrot body
+  SEAGULL_HIT_RADIUS: 1.0, // projectile hit sphere around a predator gull
+  ANIMAL_HP: 1, // parrots + seagulls: any weapon hit kills
 } as const;
 
 export const DEVIL_SCREAMS = [
   'THE DEVIL!! RUN!!',
-  'IT KILLS THE INNOCENT!',
+  'IT KILLS THE ANIMALS!',
   'HORNS! IT HAS HORNS!',
   'SEAGULLS, TAKE THE DEVIL!',
 ] as const;
@@ -286,7 +290,7 @@ export const MUTATORS = [
   { id: 'shotgun_island', name: '💥 SHOTGUN ISLAND', desc: 'Everyone spawns with a blunderbuss. Shotgun respawns fast.' },
   { id: 'fog', name: '🌫️ FOG', desc: 'Sea fog rolls in. Trust your ears, not your eyes.' },
   { id: 'golden_hour', name: '👑 GOLDEN HOUR', desc: 'Golden crabs appear far more often. Catch them!' },
-  { id: 'smoke_party', name: '💨 SMOKE PARTY', desc: 'Unlimited smoke bombs. Nobody sees anything.' },
+  { id: 'coconut_rain', name: '🥥 COCONUT RAIN', desc: 'Coconut bombs respawn in 8 seconds. Cook responsibly.' },
 ] as const;
 export type MutatorId = (typeof MUTATORS)[number]['id'];
 

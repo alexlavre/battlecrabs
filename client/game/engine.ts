@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, concussionIntensity, simulateThrowTrajectory } from '../../shared/constants';
-import { ANIMAL_NAMES } from '../../shared/protocol';
 import type {
   AmmoBoxSnapshot,
-  AnimalSnapshot,
   CigarettePackSnapshot,
   CrabSnapshot,
   GameEffectEvent,
@@ -29,7 +27,6 @@ import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual,
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { ParrotVisual } from './parrotMesh';
 import { PredatorSeagullVisual } from './seagullMesh';
-import { WildlifeVisual } from './wildlifeMesh';
 
 export interface HudUpdateData {
   connected: boolean;
@@ -71,7 +68,7 @@ export interface EngineCallbacks {
   onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
   onToggleHelp: () => void;
   onRoundEnd: (winnerName: string | null, standings: LeaderboardEntry[], roundNumber: number) => void;
-  onKarmaPopup: () => void; // innocent NPC kill: flash "-1 karma" (no counter)
+  onKarmaPopup: () => void; // animal kill: flash "-1 karma" (no counter)
 }
 
 export class BattleCrabsEngine {
@@ -83,7 +80,6 @@ export class BattleCrabsEngine {
   private readonly callbacks: EngineCallbacks;
 
   private readonly crabs: Map<string, CrabVisual> = new Map();
-  private readonly animals: Map<string, WildlifeVisual> = new Map();
   private readonly predatorSeagulls: Map<string, PredatorSeagullVisual> = new Map();
   private readonly parrots: Map<string, ParrotVisual> = new Map();
   private readonly ammoBoxVisuals: Map<
@@ -543,8 +539,7 @@ export class BattleCrabsEngine {
       return;
     }
     if (!this.selfState?.alive || this.isActionLocked()) return;
-    if (this.selfState.smokeBombs <= 0 &&
-        this.roundState?.mutator !== 'smoke_party') {
+    if (this.selfState.smokeBombs <= 0) {
       this.callbacks.onFeedEvent('No smoke bombs! Loot a treasure box [Hold E].', 'info');
       return;
     }
@@ -895,23 +890,6 @@ export class BattleCrabsEngine {
       }
     }
 
-    for (const animal of this.animals.values()) {
-      const center = new THREE.Vector3(
-        animal.root.position.x,
-        animal.root.position.y + 0.25,
-        animal.root.position.z
-      );
-      const toCenter = center.clone().sub(camOrigin);
-      const proj = toCenter.dot(camDir);
-      if (proj > 2 && proj < bestCrabDist) {
-        const perpSq = toCenter.lengthSq() - proj * proj;
-        const rad = 0.72;
-        if (perpSq < rad * rad) {
-          bestCrabDist = proj;
-        }
-      }
-    }
-
     const aimPoint = camOrigin.clone().addScaledVector(camDir, bestCrabDist);
     const muzzle = new THREE.Vector3(this.px, this.py + 0.65 * this.playerScale, this.pz);
     const dir = aimPoint.sub(muzzle).normalize();
@@ -1065,7 +1043,6 @@ export class BattleCrabsEngine {
         }
 
         this.syncCrabsFromSnapshot(msg.crabs);
-        this.syncAnimalsFromSnapshot(msg.animals ?? []);
         this.syncSeagullsFromSnapshot(msg.seagulls ?? []);
         this.syncParrotsFromSnapshot(msg.parrots ?? []);
         this.syncPickupsFromSnapshot(msg.ammoBoxes ?? [], msg.shotgunPickup ?? null, msg.cigarettePacks ?? []);
@@ -1142,34 +1119,6 @@ export class BattleCrabsEngine {
         this.env.scene.remove(crab.root);
         crab.dispose();
         this.crabs.delete(id);
-      }
-    }
-  }
-
-  private syncAnimalsFromSnapshot(snaps: AnimalSnapshot[]): void {
-    const activeIds = new Set<string>();
-    for (const snap of snaps) {
-      activeIds.add(snap.id);
-      let vis = this.animals.get(snap.id);
-      if (!vis) {
-        vis = new WildlifeVisual(snap.kind);
-        vis.snapTo(snap.x, snap.y, snap.z, snap.rotY);
-        this.env.scene.add(vis.root);
-        this.animals.set(snap.id, vis);
-      }
-      vis.targetX = snap.x;
-      vis.targetY = snap.y;
-      vis.targetZ = snap.z;
-      vis.targetRotY = snap.rotY;
-      vis.state = snap.state;
-      vis.setHealth(snap.hp, snap.maxHp);
-    }
-
-    for (const [id, vis] of this.animals) {
-      if (!activeIds.has(id)) {
-        this.env.scene.remove(vis.root);
-        vis.dispose();
-        this.animals.delete(id);
       }
     }
   }
@@ -1412,7 +1361,6 @@ export class BattleCrabsEngine {
         );
         const victimCrab = this.crabs.get(ev.victimId);
         victimCrab?.triggerHitFlinch();
-        this.animals.get(ev.victimId)?.triggerHitFlinch();
 
         if (ev.attackerId === this.playerId) {
           if (ev.headshot) this.sound.playHeadshot();
@@ -1464,6 +1412,28 @@ export class BattleCrabsEngine {
       }
 
       case 'kill': {
+        if (ev.animal) {
+          // Animal kill (parrot/seagull): feather burst, 0 points,
+          // -1 karma popup arrives as its own event for the killer.
+          this.particles.spawnAnimalFeatherBurst(ev.x, ev.y, ev.z, ev.animal, ev.animalColorIdx ?? 0);
+          if (ev.animal === 'parrot') this.sound.playParrotSquawk(0.7);
+          else this.sound.playSeagullScreech(0.7);
+          if (ev.killerId === this.playerId) {
+            this.callbacks.onHitmarker(false, false);
+            this.callbacks.onFeedEvent(
+              ev.animal === 'parrot'
+                ? '🦜 You killed the snitch parrot. The island saw that.'
+                : '🦅 You shot down a seagull. The island saw that.',
+              'npc'
+            );
+          } else {
+            this.callbacks.onFeedEvent(
+              `${ev.killerName} killed a ${ev.animal === 'parrot' ? '🦜 parrot' : '🦅 seagull'}!`,
+              'npc'
+            );
+          }
+          break;
+        }
         this.particles.spawnCrabRagdoll(
           ev.x,
           ev.y,
@@ -1822,17 +1792,6 @@ export class BattleCrabsEngine {
         break;
       }
 
-      case 'animal_kill': {
-        this.particles.spawnAnimalDeathBurst(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ);
-        const animalLabel = ANIMAL_NAMES[ev.kind] ?? ev.kind;
-        if (ev.killerId === this.playerId) {
-          this.callbacks.onFeedEvent(`Killed an innocent ${animalLabel}!`, 'player');
-        } else {
-          this.callbacks.onFeedEvent(`${ev.killerName} killed a ${animalLabel}`, 'npc');
-        }
-        break;
-      }
-
       case 'karma': {
         // Hidden karma: only the killer sees the "-1 karma" popup.
         if (ev.crabId === this.playerId) {
@@ -1849,14 +1808,14 @@ export class BattleCrabsEngine {
         if (ev.crabId === this.playerId) {
           this.callbacks.onBigBanner(
             '😈 YOU ARE THE DEVIL',
-            'Two innocent crabs. Horns, wings, bounty on your shell — until death.',
+            'Two animals killed. Horns, wings, bounty on your shell — until death.',
             'danger'
           );
           this.camShake = Math.min(0.7, this.camShake + 0.4);
         } else {
           this.callbacks.onBigBanner(
             '😈 THE DEVIL WALKS',
-            `${ev.name} killed two innocents. Slay them for the +${GAME_CONSTANTS.DEVIL_BOUNTY_POINTS} bounty!`,
+            `${ev.name} killed two animals. Slay them for the +${GAME_CONSTANTS.DEVIL_BOUNTY_POINTS} bounty!`,
             'danger'
           );
           this.callbacks.onFeedEvent(`😈 ${ev.name} HAS BECOME THE DEVIL`, 'player');
@@ -2318,10 +2277,6 @@ export class BattleCrabsEngine {
 
     for (const parrot of this.parrots.values()) {
       parrot.update(dt, timeSec);
-    }
-
-    for (const animal of this.animals.values()) {
-      animal.update(dt, timeSec);
     }
 
     if (threatGull) {

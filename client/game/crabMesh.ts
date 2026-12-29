@@ -226,7 +226,7 @@ function buildHat(idx: number): THREE.Group | null {
   }
 }
 
-// ---- THE DEVIL (karma transformation: 2 innocent NPC kills) -------------
+// ---- THE DEVIL (karma transformation: 2 animal kills) -------------
 const devilHornMat = createStylizedMaterial(0x2a0d12, {
   roughness: 0.35, emissive: 0x8f0f1d, emissiveIntensity: 0.55,
 });

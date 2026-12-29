@@ -373,7 +373,7 @@ function renderHud(data: HudUpdateData): void {
   if (self.wantedStars > 0) {
     wantedStarsEl.textContent = '★'.repeat(self.wantedStars) + '☆'.repeat(5 - self.wantedStars) + ' WANTED';
   }
-  // Karma is hidden: no counter, no pill. Innocent kills flash the
+  // Karma is hidden: no counter, no pill. Animal kills flash the
   // "-1 karma" popup; becoming THE DEVIL is its own banner + visuals.
   const cooking = self.alive && data.coconutAiming;
   cookBadge.classList.toggle('hidden', !cooking);
@@ -382,8 +382,8 @@ function renderHud(data: HudUpdateData): void {
     cookBadge.textContent = `🥥 COOKING · ${secs.toFixed(1)}s · RELEASE [H] TO THROW`;
     cookBadge.classList.toggle('urgent', secs <= 1);
   }
-  smokeCountEl.textContent = `💨 [G] ×${data.mutatorName.includes('SMOKE') ? '∞' : self.smokeBombs}`;
-  smokeCountEl.classList.toggle('empty', self.smokeBombs <= 0 && !data.mutatorName.includes('SMOKE'));
+  smokeCountEl.textContent = `💨 [G] ×${self.smokeBombs}`;
+  smokeCountEl.classList.toggle('empty', self.smokeBombs <= 0);
   coconutCountEl.textContent = cooking ? '🥥 COOKING…' : `🥥 [hold H] ×${self.coconuts}`;
   coconutCountEl.classList.toggle('empty', self.coconuts <= 0 && !cooking);
   streakChip.classList.toggle('hidden', self.streak < 2);

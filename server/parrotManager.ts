@@ -12,8 +12,9 @@ import { getTerrainHeight, getWorldLayout } from '../shared/worldData.js';
  * and only lets go once the gun is hidden/buried (or the player dies).
  * Several parrots can mob the same player, phased around the orbit.
  *
- * Parrots are deliberately NOT hittable: they are witnesses, not
- * targets, and hit detection simply never considers them.
+ * Parrots are hittable (1 HP): shooting the snitch silences it, but
+ * costs -1 karma (2 animal kills = THE DEVIL). A replacement parrot
+ * flies in from over the sea after PARROT_RESPAWN_MS.
  */
 
 export interface ParrotPlayerView {
@@ -25,7 +26,7 @@ export interface ParrotPlayerView {
   gunExposed: boolean;
 }
 
-type ParrotState = 'perched' | 'flying' | 'mobbing';
+type ParrotState = 'perched' | 'flying' | 'mobbing' | 'dead';
 
 interface Perch {
   x: number;
@@ -54,6 +55,7 @@ interface Parrot {
   flyFromZ: number;
   flyT: number;
   flyDur: number;
+  respawnAt: number; // dead: when the replacement flies in
 }
 
 function round2(n: number): number {
@@ -138,6 +140,7 @@ export class ParrotManager {
         flyFromZ: perch.z,
         flyT: 0,
         flyDur: 1,
+        respawnAt: 0,
       });
     }
   }
@@ -185,6 +188,10 @@ export class ParrotManager {
     const detectSq = GAME_CONSTANTS.PARROT_DETECT_RADIUS ** 2;
 
     for (const parrot of this.parrots) {
+      if (parrot.state === 'dead') {
+        if (now >= parrot.respawnAt) this.respawn(parrot);
+        continue;
+      }
       // Acquire: any alive player with a gun exposed, in range, seen.
       // (Mobbing parrots stick to their target until the gun is hidden.)
       if (parrot.state !== 'mobbing') {
@@ -293,8 +300,47 @@ export class ParrotManager {
     }
   }
 
+  /** Live parrots as projectile/knife/blast targets. */
+  public getTargets(): Array<{ id: string; x: number; y: number; z: number; colorIdx: number }> {
+    return this.parrots
+      .filter((p) => p.state !== 'dead')
+      .map((p) => ({ id: p.id, x: p.x, y: p.y, z: p.z, colorIdx: p.colorIdx }));
+  }
+
+  /**
+   * Kill a parrot (1 HP, any weapon). Returns its final position/color
+   * for the feather burst, or null if already dead/unknown. Mobbing
+   * stops immediately (no more squawks); a replacement flies in after
+   * PARROT_RESPAWN_MS.
+   */
+  public killParrot(
+    id: string,
+    now: number
+  ): { x: number; y: number; z: number; colorIdx: number } | null {
+    const parrot = this.parrots.find((p) => p.id === id);
+    if (!parrot || parrot.state === 'dead') return null;
+    parrot.state = 'dead';
+    parrot.targetPlayerId = '';
+    parrot.squawkUntil = 0;
+    parrot.respawnAt = now + GAME_CONSTANTS.PARROT_RESPAWN_MS;
+    return { x: parrot.x, y: parrot.y, z: parrot.z, colorIdx: parrot.colorIdx };
+  }
+
+  /** Replacement parrot flies in from over the sea to a perch. */
+  private respawn(parrot: Parrot): void {
+    const perchIdx = Math.floor(Math.random() * this.perches.length);
+    const perch = this.perches[perchIdx];
+    const len = Math.hypot(perch.x, perch.z) || 1;
+    parrot.x = perch.x + (perch.x / len) * 38;
+    parrot.z = perch.z + (perch.z / len) * 38;
+    parrot.y = perch.y + 16;
+    parrot.squawkUntil = 0;
+    parrot.nextSquawkAt = 0;
+    this.startFlight(parrot, perchIdx);
+  }
+
   public getWireSnapshots(now: number): ParrotWire[] {
-    return this.parrots.map((p) => [
+    return this.parrots.filter((p) => p.state !== 'dead').map((p) => [
       p.id,
       round2(p.x),
       round2(p.y),

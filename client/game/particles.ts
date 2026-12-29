@@ -134,6 +134,10 @@ const featherGrayMat = new THREE.MeshBasicMaterial({
   color: 0x5c636d,
   side: THREE.DoubleSide,
 });
+// Parrot palettes (body/wing/tail/crest) for death feather bursts.
+const parrotFeatherMats = [0x2fae4e, 0xe33b3b, 0x2456c8, 0xf2c230, 0x8a4fc9, 0xe56aa7].map(
+  (color) => new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide })
+);
 
 const MAX_PARTICLES = 420;
 const MAX_DECALS = 90;
@@ -604,6 +608,38 @@ export class ParticleSystem {
     }
   }
 
+  /** Animal death: big feather burst (colorful for parrots). */
+  public spawnAnimalFeatherBurst(
+    x: number, y: number, z: number, kind: 'parrot' | 'seagull', colorIdx = 0
+  ): void {
+    const count = kind === 'parrot' ? 30 : 26;
+    for (let i = 0; i < count; i++) {
+      const mat =
+        kind === 'parrot'
+          ? parrotFeatherMats[(colorIdx + i) % parrotFeatherMats.length]
+          : i % 3 === 0 ? featherGrayMat : featherWhiteMat;
+      const mesh = this.obtainMesh(featherGeo, mat);
+      if (!mesh) continue;
+      mesh.position.set(x + (Math.random() - 0.5) * 0.5, y + (Math.random() - 0.5) * 0.5, z + (Math.random() - 0.5) * 0.5);
+      mesh.scale.setScalar(1.15);
+      this.group.add(mesh);
+      const a = Math.random() * Math.PI * 2;
+      const spd = 1.8 + Math.random() * 4.6;
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 2.2 + Math.random() * 4.2,
+        vz: Math.sin(a) * spd,
+        gravity: 2.8, // feathers flutter gently downward
+        life: 0,
+        maxLife: 1.6 + Math.random() * 0.9,
+        startScale: 1.15,
+        endScale: 0.4,
+        spin: 8,
+      });
+    }
+  }
+
   public spawnCrabRagdoll(
     x: number,
     y: number,
@@ -782,31 +818,6 @@ export class ParticleSystem {
     this.group.add(mound);
     this.decals.push({ mesh: mound, life: 0, maxLife: 12.0 });
     this.spawnSandPuff(x, y, z, 7, 1.15);
-  }
-
-  public spawnAnimalDeathBurst(x: number, y: number, z: number, dirX: number, dirZ: number): void {
-    for (let i = 0; i < 14; i++) {
-      const mat = i % 2 === 0 ? goreBrightMat : goreDarkMat;
-      const mesh = this.obtainMesh(dropGeo, mat);
-      if (!mesh) break;
-      mesh.position.set(x, y + 0.3, z);
-      const a = Math.atan2(dirZ, dirX) + (Math.random() - 0.5) * 2.2;
-      const spd = 2.4 + Math.random() * 5.2;
-      this.particles.push({
-        mesh,
-        vx: Math.cos(a) * spd,
-        vy: 2.2 + Math.random() * 4.2,
-        vz: Math.sin(a) * spd,
-        gravity: 19,
-        life: 0,
-        maxLife: 0.5 + Math.random() * 0.35,
-        startScale: 0.95,
-        endScale: 0.12,
-        spin: 12,
-        leaveSplatter: i % 3 === 0,
-      });
-    }
-    this.spawnSplatterDecal(x, z, 0.75);
   }
 
 
