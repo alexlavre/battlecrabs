@@ -38,7 +38,11 @@ export const GAME_CONSTANTS = {
 
   // Predator seagulls (3 seconds to react when targeted!). Dives every
   // 5.5-9.5s; base 1-in-7 chance to target a real player (was 1-in-25),
-  // +2.5% per extra alive player, capped at 40%.
+  // +2.5% per extra alive player, capped at 40%. Once locked onto a
+  // player the gull homes on their CURRENT position for the whole dive:
+  // running, cover and smoke do not save you. The only escapes are
+  // burrowing under sand, or a dodge-roll STARTED within this window
+  // before impact (roll too early and it still connects).
   SEAGULL_MIN_INTERVAL_MS: 5500,
   SEAGULL_MAX_INTERVAL_MS: 9500,
   SEAGULL_PLAYER_CHANCE: 1 / 7,
@@ -46,7 +50,8 @@ export const GAME_CONSTANTS = {
   SEAGULL_PLAYER_CHANCE_MAX: 0.4,
   SEAGULL_DIVE_MS: 3000,
   SEAGULL_ESCAPE_MS: 2400,
-  SEAGULL_STRIKE_RADIUS: 2.6,
+  SEAGULL_STRIKE_RADIUS: 2.6, // NPC strikes; player lock-on always connects unless dodged/burrowed
+  SEAGULL_ROLL_DODGE_WINDOW_MS: 350,
 
   // Player-only Sand Burrow (hide underground from seagulls; NPCs cannot do this!)
   BURROW_DURATION_MS: 3800,
@@ -127,7 +132,7 @@ export const GAME_CONSTANTS = {
   KNIFE_ARC_DOT: 0.22,
   KNIFE_SHOW_MS: 380,
 
-  RESPAWN_DELAY_MS: 3200,
+  RESPAWN_DELAY_MS: 15000, // long death: YOU DIED sequence, then spectate-dim countdown
   NPC_RESPAWN_DELAY_MS: 5500,
 
   PLAYER_KILL_POINTS: 5,
@@ -150,9 +155,22 @@ export const GAME_CONSTANTS = {
   COCONUT_RESPAWN_MS: 45000,
   COCONUT_FUSE_MS: 1600, // after landing (direct crab impact = instant)
   COCONUT_RADIUS: 7.5,
-  COCONUT_MAX_DAMAGE: 92, // at blast center, falls off to COCONUT_MIN_DAMAGE
+  // Inner lethal zone: within COCONUT_LETHAL_RADIUS the blast deals
+  // COCONUT_LETHAL_DAMAGE (instant kill from full HP) and dodge-roll does
+  // NOT halve it. Outside, damage falls quadratically from
+  // COCONUT_MAX_DAMAGE at the lethal edge to COCONUT_MIN_DAMAGE at
+  // COCONUT_RADIUS, and roll halves that outer damage. Burrowed = immune.
+  COCONUT_LETHAL_RADIUS: 2.5,
+  COCONUT_LETHAL_DAMAGE: 120,
+  COCONUT_MAX_DAMAGE: 92, // just outside lethal zone, falls off to COCONUT_MIN_DAMAGE
   COCONUT_MIN_DAMAGE: 14,
   COCONUT_KNOCKBACK: 17,
+  // Battlefield-style concussion for survivors near the blast: dizziness,
+  // camera sway/roll, edge blur and muffled ringing for 5s, decaying.
+  // Intensity scales with proximity inside this radius (wider than the
+  // damage radius, so near-misses still rattle you).
+  CONCUSSION_RADIUS: 10.5,
+  CONCUSSION_MS: 5000,
 
   // Rounds + King Crab. Env overrides for tests: ROUND_MS, INTERMISSION_MS.
   ROUND_MS: 5 * 60 * 1000,
@@ -161,7 +179,7 @@ export const GAME_CONSTANTS = {
 
   // Killstreaks: kills chained within the window; bonus points on player
   // kills only (NPC kills chain the streak but pay no bonus).
-  STREAK_WINDOW_MS: 12000, // 3.2s respawn + repositioning eats an 8s window
+  STREAK_WINDOW_MS: 12000, // chain window; PAUSED while dead (15s respawn) and restored on respawn
   STREAK_BONUS_CAP: 5,
 
   // Wanted level: witnessed player kills add stars (cap 5). Heat decays
@@ -326,4 +344,47 @@ export function pickCrabLine(): string {
     return CRAB_UNPOPULAR_OPINIONS[Math.floor(Math.random() * CRAB_UNPOPULAR_OPINIONS.length)];
   }
   return CRAB_COMMON_THOUGHTS[Math.floor(Math.random() * CRAB_COMMON_THOUGHTS.length)];
+}
+
+/**
+ * Coconut blast damage at a distance. Inner lethal zone (<=2.5u) is a
+ * flat 120 and ignores dodge-roll; outside it falls quadratically from
+ * 92 at the lethal edge to 14 at the 7.5u rim, halved while rolling.
+ * Returns 0 beyond the blast radius.
+ */
+export function coconutDamage(dist: number, rolling: boolean): number {
+  if (dist > GAME_CONSTANTS.COCONUT_RADIUS) return 0;
+  if (dist <= GAME_CONSTANTS.COCONUT_LETHAL_RADIUS) {
+    return GAME_CONSTANTS.COCONUT_LETHAL_DAMAGE;
+  }
+  const t =
+    (GAME_CONSTANTS.COCONUT_RADIUS - dist) /
+    (GAME_CONSTANTS.COCONUT_RADIUS - GAME_CONSTANTS.COCONUT_LETHAL_RADIUS);
+  const dmg = Math.round(
+    GAME_CONSTANTS.COCONUT_MIN_DAMAGE +
+      (GAME_CONSTANTS.COCONUT_MAX_DAMAGE - GAME_CONSTANTS.COCONUT_MIN_DAMAGE) * t * t
+  );
+  return rolling ? Math.round(dmg / 2) : dmg;
+}
+
+/**
+ * Concussion intensity 0..1 for a survivor at a distance from a coconut
+ * blast: 1 at the center, easing to 0 at CONCUSSION_RADIUS. Slightly
+ * convex so mid-range blasts still feel strong.
+ */
+export function concussionIntensity(dist: number): number {
+  if (dist >= GAME_CONSTANTS.CONCUSSION_RADIUS) return 0;
+  const t = 1 - Math.max(0, dist) / GAME_CONSTANTS.CONCUSSION_RADIUS;
+  return Math.round(Math.pow(t, 0.75) * 100) / 100;
+}
+
+/**
+ * Concussion envelope over time: fast onset, then a smooth decay to 0
+ * across CONCUSSION_MS ("cools down"). elapsedMs since the blast.
+ */
+export function concussionEnvelope(elapsedMs: number): number {
+  if (elapsedMs < 0 || elapsedMs >= GAME_CONSTANTS.CONCUSSION_MS) return 0;
+  const t = elapsedMs / GAME_CONSTANTS.CONCUSSION_MS;
+  const onset = Math.min(1, elapsedMs / 120);
+  return onset * Math.pow(1 - t, 1.35);
 }

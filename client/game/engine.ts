@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GAME_CONSTANTS, MUTATORS, TAUNTS } from '../../shared/constants';
+import { GAME_CONSTANTS, MUTATORS, TAUNTS, concussionEnvelope, concussionIntensity } from '../../shared/constants';
 import type {
   AmmoBoxSnapshot,
   CigarettePackSnapshot,
@@ -23,7 +23,6 @@ import { createIslandVisuals, type IslandVisuals } from './island';
 import { KrakenVisual } from './krakenMesh';
 import { ParticleSystem } from './particles';
 import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual, buildCoconutVisual, buildShotgunPickupVisual, buildSmokeBombVisual } from './pickupsMesh';
-import { createNatureDetail, type NatureDetail } from './nature';
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { PredatorSeagullVisual } from './seagullMesh';
 
@@ -50,6 +49,8 @@ export interface HudUpdateData {
   isAiming: boolean;
   staminaRatio: number; // 0..1
   isSprinting: boolean;
+  concussionIntensity: number; // 0..1 current (enveloped) blast dizziness
+  concussionRemainingMs: number;
   eatingFood: 'seaweed' | 'starfish' | null;
 }
 
@@ -155,6 +156,13 @@ export class BattleCrabsEngine {
   private recoilYaw = 0;
   private recoilFov = 0;
   private camShake = 0;
+  // Coconut-blast concussion: peak intensity + start, enveloped over 5s.
+  private concussionStartedAt = 0;
+  private concussionPeak = 0;
+  private concussionMuffleApplied = 0;
+  private readonly reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   private knockVx = 0;
   private knockVz = 0;
   private lastLocalShotSent = 0;
@@ -174,8 +182,6 @@ export class BattleCrabsEngine {
   private prevBurrowed = false;
   private prevReloading = false;
   private rafId = 0;
-  private readonly nature: NatureDetail;
-  private damageFx = 0;
 
   constructor(container: HTMLElement, callbacks: EngineCallbacks) {
     this.callbacks = callbacks;
@@ -183,8 +189,6 @@ export class BattleCrabsEngine {
     this.env = createWorldEnvironment(container);
     this.island = createIslandVisuals();
     this.env.scene.add(this.island.group);
-    this.nature = createNatureDetail();
-    this.env.scene.add(this.nature.group);
     this.particles = new ParticleSystem(this.env.scene);
 
     this.network = new NetworkClient({
@@ -602,6 +606,22 @@ export class BattleCrabsEngine {
       this.camPitch = clamp(this.camPitch + dy * 0.006, -1.22, 1.22);
     }
   };
+
+  /** Current concussion strength 0..1 (peak x 5s decay envelope). */
+  private currentConcussion(now: number): number {
+    if (this.concussionPeak <= 0) return 0;
+    const v = this.concussionPeak * concussionEnvelope(now - this.concussionStartedAt);
+    return v < 0.005 ? 0 : v;
+  }
+
+  private clearConcussion(): void {
+    this.concussionPeak = 0;
+    this.concussionStartedAt = 0;
+    if (this.concussionMuffleApplied > 0) {
+      this.concussionMuffleApplied = 0;
+      this.sound.setConcussionMuffle(0);
+    }
+  }
 
   private tryJump(): void {
     if (!this.grounded || this.isActionLocked()) return;
@@ -1156,7 +1176,7 @@ export class BattleCrabsEngine {
             this.sound.playBuryDone();
             this.callbacks.onBigBanner(
               'SEAGULL DODGED!',
-              'Hidden safely under the sand — surfacing now!',
+              'Burrowed or perfectly timed roll — it missed!',
               'stealth'
             );
           } else if (d < 14) {
@@ -1165,7 +1185,7 @@ export class BattleCrabsEngine {
         } else if (ev.targetId === this.playerId) {
           this.callbacks.onBigBanner(
             'SEAGULL LOCKED ON!',
-            'Press [Q] within 3s to burrow — wounded crabs die, full HP drops to 10!',
+            'It tracks you — burrow [Q], or roll [V] at the last instant!',
             'danger'
           );
         }
@@ -1221,6 +1241,7 @@ export class BattleCrabsEngine {
             );
           }
           if (isSelfVictim) {
+            this.clearConcussion();
             this.holdingBuryKey = false;
             this.holdingSmokeKey = false;
             this.killedByBanner = `Eliminated by ${ev.killerName} (${weaponWord})`;
@@ -1333,6 +1354,25 @@ export class BattleCrabsEngine {
         this.sound.playExplosion(Math.max(0.08, 1 - d / 80));
         if (d < ev.radius + 6) {
           this.camShake = Math.min(0.9, this.camShake + 0.75 * (1 - d / (ev.radius + 6)));
+        }
+        // Concussion for survivors near the blast (Battlefield-style):
+        // dizziness + camera sway/roll + edge blur + ringing for 5s,
+        // stronger the closer you were. Burrowed crabs are sheltered;
+        // rolling halves it outside the lethal core. If the blast kills
+        // us, the kill handler clears this immediately after.
+        if (this.selfState?.alive && (this.selfState.burrowRemainingMs ?? 0) <= 0) {
+          let peak = concussionIntensity(d);
+          const rollingNow = performance.now() < this.rollEndTime;
+          if (rollingNow && d > GAME_CONSTANTS.COCONUT_LETHAL_RADIUS) peak *= 0.5;
+          if (peak > 0.04) {
+            const nowMs = performance.now();
+            this.concussionPeak = Math.max(this.currentConcussion(nowMs), peak);
+            this.concussionStartedAt = nowMs;
+            this.sound.playConcussionRing(peak);
+            this.sound.setConcussionMuffle(peak);
+            this.concussionMuffleApplied = peak;
+            this.emitHud();
+          }
         }
         // Blast knockback shove for the local player.
         if (this.selfState?.alive && d < ev.radius && d > 0.01) {
@@ -1625,8 +1665,21 @@ export class BattleCrabsEngine {
       const wadeFactor = Math.max(0.45, 1 - depth * 0.62);
       const speed =
         baseSpeed * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1);
-      this.px += move.x * speed * dt;
-      this.pz += move.z * speed * dt;
+      // Concussion veer: movement direction wobbles while rattled.
+      const conc = this.currentConcussion(now);
+      let moveX = move.x;
+      let moveZ = move.z;
+      if (conc > 0.01) {
+        const veer =
+          Math.sin((now - this.concussionStartedAt) / 1000 * 3.1) *
+          0.42 * conc * (this.reducedMotion ? 0.3 : 1);
+        const cosV = Math.cos(veer);
+        const sinV = Math.sin(veer);
+        moveX = move.x * cosV - move.z * sinV;
+        moveZ = move.x * sinV + move.z * cosV;
+      }
+      this.px += moveX * speed * dt;
+      this.pz += moveZ * speed * dt;
 
       const targetYaw = canAim
         ? Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw))
@@ -1763,7 +1816,18 @@ export class BattleCrabsEngine {
     this.recoilFov *= Math.max(0, 1 - dt * 10);
     this.camShake = Math.max(0, this.camShake - dt * 1.8);
 
-    const dizzyFov = dizzyIntensity * Math.sin(timeSec * 3.8) * 2.4;
+    // Coconut concussion: decaying sway/roll/FOV breathing over 5s.
+    const concussion = this.selfState?.alive ? this.currentConcussion(now) : 0;
+    if (Math.abs(concussion - this.concussionMuffleApplied) > 0.08 || (concussion === 0 && this.concussionMuffleApplied > 0)) {
+      this.concussionMuffleApplied = concussion;
+      this.sound.setConcussionMuffle(concussion);
+    }
+    const concElapsed = (now - this.concussionStartedAt) / 1000;
+    const motionScale = this.reducedMotion ? 0.25 : 1;
+    const concYaw = Math.sin(concElapsed * 2.6) * 0.085 * concussion * motionScale;
+    const concPitch = Math.cos(concElapsed * 3.4) * 0.05 * concussion * motionScale;
+    const concFov = Math.sin(concElapsed * 4.2) * 3.2 * concussion * motionScale;
+    const dizzyFov = dizzyIntensity * Math.sin(timeSec * 3.8) * 2.4 + concFov;
     const sprintFov = this.isSprinting ? 3.5 : 0;
     // Cigarette focus: slightly deeper ADS zoom while buffed.
     const aimZoomFov =
@@ -1777,8 +1841,8 @@ export class BattleCrabsEngine {
     const dizzyYaw = dizzyIntensity * Math.sin(timeSec * 2.3) * 0.045;
     const dizzyPitch = dizzyIntensity * Math.cos(timeSec * 2.9) * 0.025;
 
-    const effectiveYaw = this.camYaw + this.recoilYaw + dizzyYaw;
-    const effectivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch, -1.26, 1.26);
+    const effectiveYaw = this.camYaw + this.recoilYaw + dizzyYaw + concYaw;
+    const effectivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch + concPitch, -1.26, 1.26);
 
     // True 3D spherical look vector so you can smoothly aim all the way up into the sky or down at the sand!
     const cosPitch = Math.cos(effectivePitch);
@@ -1821,9 +1885,14 @@ export class BattleCrabsEngine {
     const targetZ = this.env.camera.position.z + lookDirZ * 30;
     this.env.camera.lookAt(targetX, targetY, targetZ);
 
-    // Subtle disoriented screen roll tilt when low HP (Call of Duty dizzy effect!)
+    // Subtle disoriented screen roll tilt when low HP (Call of Duty dizzy
+    // effect!) plus the stronger concussion roll after a close blast.
     if (dizzyIntensity > 0.01) {
       this.env.camera.rotation.z += Math.sin(timeSec * 2.1) * 0.055 * dizzyIntensity;
+    }
+    if (concussion > 0.01) {
+      this.env.camera.rotation.z +=
+        Math.sin(concElapsed * 2.2) * 0.16 * concussion * motionScale;
     }
   }
 
@@ -1855,6 +1924,11 @@ export class BattleCrabsEngine {
       isAiming: this.isAiming,
       staminaRatio: this.stamina / GAME_CONSTANTS.STAMINA_MAX,
       isSprinting: this.isSprinting,
+      concussionIntensity: this.currentConcussion(now),
+      concussionRemainingMs:
+        this.concussionPeak > 0
+          ? Math.max(0, GAME_CONSTANTS.CONCUSSION_MS - (now - this.concussionStartedAt))
+          : 0,
       eatingFood: this.nearbyFood,
     });
   }
@@ -2011,28 +2085,10 @@ export class BattleCrabsEngine {
     }
 
     this.particles.update(dt);
-
-    // Wind-swept grass (parts around the player) + crisp player-centered shadows
-    if (this.joined) {
-      this.nature.update(timeSec, this.px, this.pz);
-      this.env.setShadowFocus(this.px, this.pz, 36);
-    } else {
-      this.nature.update(timeSec, 9999, 9999);
-      this.env.setShadowFocus(4, 4, 70);
-    }
-
-    // Smooth injury intensity for the post-processing grade (desaturate, red tint, edge blur)
-    let targetDamage = 0;
-    if (this.joined && this.selfState?.alive && this.selfState.maxHp > 0) {
-      const hpRatio = this.selfState.hp / this.selfState.maxHp;
-      if (hpRatio < 0.85) targetDamage = Math.min(1, (0.85 - hpRatio) / 0.7);
-    }
-    this.damageFx += (targetDamage - this.damageFx) * Math.min(1, dt * 5);
-
-    this.env.render(dt, this.damageFx, this.aimFactor);
+    this.env.renderer.render(this.env.scene, this.env.camera);
 
     // Smoothly keep stamina bar & roll cooldown UI updated at 60fps
-    if (this.joined && (this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60)) {
+    if (this.joined && (this.isSprinting || this.stamina < GAME_CONSTANTS.STAMINA_MAX || now < this.rollCooldownEnd + 60 || this.currentConcussion(now) > 0)) {
       this.emitHud();
     }
   };

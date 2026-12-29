@@ -6,6 +6,7 @@ export class SoundManager {
   private ctx: AudioContext | null = null;
   private muted = false;
   private oceanGain: GainNode | null = null;
+  private oceanFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
 
   public unlock(): void {
@@ -53,6 +54,7 @@ export class SoundManager {
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = 340;
+    this.oceanFilter = filter;
 
     // Slow wave LFO modulating filter frequency
     const lfo = this.ctx.createOscillator();
@@ -524,6 +526,53 @@ export class SoundManager {
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
     osc.connect(og); og.connect(this.ctx.destination);
     osc.start(now); osc.stop(now + 0.72);
+  }
+
+  /**
+   * Concussion muffle: duck + lowpass the ambient ocean while the local
+   * player is rattled by a coconut blast. intensity 0..1, 0 restores.
+   */
+  public setConcussionMuffle(intensity: number): void {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    const k = Math.max(0, Math.min(1, intensity));
+    if (this.oceanFilter) {
+      this.oceanFilter.frequency.setTargetAtTime(340 - 230 * k, t, 0.25);
+    }
+    if (this.oceanGain) {
+      this.oceanGain.gain.setTargetAtTime(this.muted ? 0 : 0.045 * (1 - 0.65 * k), t, 0.25);
+    }
+  }
+
+  /** Tinnitus ring after a close coconut blast, decaying over ~4s. */
+  public playConcussionRing(intensity: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.05, Math.min(1, intensity));
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(4200, now);
+    osc.frequency.exponentialRampToValueAtTime(3100, now + 3.6);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.exponentialRampToValueAtTime(0.055 * v, now + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 4.2);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 4.3);
+    // Dull thump under the ring.
+    const sub = this.ctx.createOscillator();
+    const sg = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(72, now);
+    sub.frequency.exponentialRampToValueAtTime(38, now + 0.8);
+    sg.gain.setValueAtTime(0.35 * v, now);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.9);
+    sub.connect(sg);
+    sg.connect(this.ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.95);
   }
 
   /** Smoke bomb hiss. */

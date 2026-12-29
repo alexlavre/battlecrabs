@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, pickCrabLine } from '../shared/constants.js';
+import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, coconutDamage, pickCrabLine } from '../shared/constants.js';
 import type { MutatorId } from '../shared/constants.js';
 import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
@@ -92,6 +92,9 @@ interface PlayerEntity {
   lastTauntAt: number;
   streak: number;
   streakExpiresAt: number;
+  streakPausedRemainingMs: number; // chain window paused while dead (15s respawn)
+  rollStartedAt: number; // server-observed dodge-roll start (seagull timing)
+  lastAcceptedRollAt: number; // anti-spam: accepted roll starts are cooldown-spaced
   headshotStreak: number;
   wantedHeat: number; // float stars; decays over time
   lastWantedScreamAt: number;
@@ -222,6 +225,19 @@ export function seagullStrikeDamage(hp: number, maxHp: number): number {
     return Math.round(hp - (maxHp * GAME_CONSTANTS.SEAGULL_HP_REMAINING_PERCENT) / 100);
   }
   return Math.ceil(hp);
+}
+
+/**
+ * Seagull escape by dodge-roll: only a roll STARTED within
+ * SEAGULL_ROLL_DODGE_WINDOW_MS before impact dodges the homing strike.
+ * Rolling earlier (even if still mid-roll at impact) does not save you.
+ */
+export function seagullRollDodges(rollStartedAt: number, impactAt: number): boolean {
+  return (
+    rollStartedAt > 0 &&
+    impactAt - rollStartedAt >= 0 &&
+    impactAt - rollStartedAt <= GAME_CONSTANTS.SEAGULL_ROLL_DODGE_WINDOW_MS
+  );
 }
 
 /** Kraken reaction threshold, re-rolled on every entry into the water. */
@@ -443,6 +459,9 @@ export class GameServer {
       lastTauntAt: 0,
       streak: 0,
       streakExpiresAt: 0,
+      streakPausedRemainingMs: 0,
+      rollStartedAt: 0,
+      lastAcceptedRollAt: 0,
       headshotStreak: 0,
       wantedHeat: 0,
       lastWantedScreamAt: 0,
@@ -576,6 +595,18 @@ export class GameServer {
 
         if (now < player.knifeVisibleUntil && player.state === 'knife_slash') {
           return;
+        }
+
+        // Server-observed dodge-roll start, for the seagull's timed-roll
+        // escape. Accepted starts are spaced by the roll cooldown so a
+        // client cannot spam roll-state toggles to always be "just rolled".
+        if (
+          msg.state === 'roll' &&
+          player.state !== 'roll' &&
+          now - player.lastAcceptedRollAt >= GAME_CONSTANTS.ROLL_COOLDOWN_MS
+        ) {
+          player.rollStartedAt = now;
+          player.lastAcceptedRollAt = now;
         }
 
         if (player.emoteType === 'dig' && now < player.emoteUntil) {
@@ -811,8 +842,17 @@ export class GameServer {
     player.reloadStartAt = null;
     player.shotgunAmmo = this.mutator === 'shotgun_island' ? GAME_CONSTANTS.SHOTGUN_AMMO : 0;
     player.smokeBombs = Math.max(player.smokeBombs, GAME_CONSTANTS.SMOKE_BOMB_START);
-    player.streak = 0;
-    player.headshotStreak = 0;
+    // Killstreak chain window pauses while dead: with a 15s respawn and a
+    // 12s window, an unpaused timer could never chain after respawning.
+    if (player.streakPausedRemainingMs > 0) {
+      player.streakExpiresAt = Date.now() + player.streakPausedRemainingMs;
+      player.streakPausedRemainingMs = 0;
+    } else {
+      player.streak = 0;
+      player.headshotStreak = 0;
+      player.streakExpiresAt = 0;
+    }
+    player.rollStartedAt = 0;
     player.buryStartAt = null;
     player.lootStartAt = null;
     player.lootBoxId = null;
@@ -1032,26 +1072,20 @@ export class GameServer {
     this.pendingEvents.push({
       type: 'explosion', x: round2(pr.x), y: round2(pr.y), z: round2(pr.z),
       radius, knockDirX: 0, knockDirZ: 0, knockPower: 0,
+      concussionRadius: GAME_CONSTANTS.CONCUSSION_RADIUS,
+      concussionMs: GAME_CONSTANTS.CONCUSSION_MS,
     });
 
-    const falloffDamage = (dist: number): number => {
-      const t = Math.max(0, 1 - dist / radius);
-      return Math.round(
-        GAME_CONSTANTS.COCONUT_MIN_DAMAGE +
-          (GAME_CONSTANTS.COCONUT_MAX_DAMAGE - GAME_CONSTANTS.COCONUT_MIN_DAMAGE) * t * t
-      );
-    };
-
-    // Players (self-damage included; burrowed crabs are safe underground,
-    // dodge-roll halves the blast).
+    // Players (self-damage included; burrowed crabs are safe underground.
+    // Inner lethal zone kills outright even through a dodge-roll; roll
+    // only halves the outer falloff. See coconutDamage in constants.)
     for (const victim of Array.from(this.playersById.values())) {
       if (!victim.joined || !victim.alive || now < victim.burrowUntil) continue;
       const dx = victim.x - pr.x;
       const dz = victim.z - pr.z;
       const dist = Math.hypot(dx, dz);
       if (dist > radius) continue;
-      let dmg = falloffDamage(dist);
-      if (victim.state === 'roll') dmg = Math.round(dmg / 2);
+      const dmg = coconutDamage(dist, victim.state === 'roll');
       const inv = dist > 0.01 ? 1 / dist : 0;
       const isSelf = owner !== undefined && victim.id === owner.id;
       this.damagePlayer(
@@ -1060,7 +1094,7 @@ export class GameServer {
         isSelf ? undefined : owner
       );
       if (isSelf && victim.hp <= 0) {
-        // Suicide by coconut: no points, streak reset handled in damagePlayer.
+        // Suicide by coconut: no points; streak window pauses while dead.
       }
     }
 
@@ -1071,7 +1105,7 @@ export class GameServer {
       const dz = npc.z - pr.z;
       const dist = Math.hypot(dx, dz);
       if (dist > radius) continue;
-      const dmg = falloffDamage(dist);
+      const dmg = coconutDamage(dist, false);
       const res = this.npcManager.damageNpc(npc.id, dmg, now, pr.x, pr.z);
       if (!res || !owner) continue;
       const inv = dist > 0.01 ? 1 / dist : 0;
@@ -1742,8 +1776,10 @@ export class GameServer {
       victim.reloadStartAt = null;
       victim.respawnAt = now + GAME_CONSTANTS.RESPAWN_DELAY_MS;
 
-      victim.streak = 0;
-      victim.headshotStreak = 0;
+      // Pause (do not reset) the killstreak chain window while dead; it
+      // resumes on respawn. See spawnPlayer.
+      victim.streakPausedRemainingMs = Math.max(0, victim.streakExpiresAt - now);
+      victim.streakExpiresAt = 0;
       const award = killerPlayer
         ? this.awardKill(killerPlayer, true, false, !!headshot, victim.x, victim.z, now)
         : null;
@@ -1773,7 +1809,9 @@ export class GameServer {
   /**
    * Predator Seagulls: dive every 5.5-9.5s. Base 1-in-7 chance to target a
    * real player (+2.5% per extra alive player, cap 40%); otherwise an NPC.
-   * A strike leaves a full-HP player at 10 HP and kills a wounded one.
+   * Player lock-on homes for the whole dive: only burrowing under sand or
+   * a roll started within 350ms of impact escapes. A strike leaves a
+   * full-HP player at 10 HP and kills a wounded one.
    */
   private updatePredatorSeagulls(now: number): void {
     if (now >= this.nextSeagullAt && this.seagulls.length < 2) {
@@ -1792,8 +1830,10 @@ export class GameServer {
       if (g.phase === 'dive') {
         const t = Math.min(1, (now - g.phaseStartedAt) / GAME_CONSTANTS.SEAGULL_DIVE_MS);
 
-        // Gently track moving target during the first 60% of dive, then lock strike spot so players can dodge!
-        if (t < 0.6) {
+        // Lock-on homing: track the target's CURRENT position for the
+        // entire dive. Movement, cover and smoke cannot shake a locked
+        // seagull; only burrowing or a perfectly timed roll escapes.
+        {
           if (g.targetIsPlayer) {
             const p = this.playersById.get(g.targetId);
             if (p && p.alive) {
@@ -1842,8 +1882,9 @@ export class GameServer {
                 // Player hid under the sand in time! Safe from the seagull — pop back up right after it passes!
                 dodgedByBurrow = true;
                 p.burrowUntil = Math.min(p.burrowUntil, now + GAME_CONSTANTS.BURROW_POST_SEAGULL_MS);
-              } else if (p.state === 'roll') {
-                // Clutch dodge-roll evaded the seagull strike!
+              } else if (p.state === 'roll' && seagullRollDodges(p.rollStartedAt, now)) {
+                // Perfectly timed dodge-roll (started within 350ms of
+                // impact) evaded the homing strike!
                 dodgedByBurrow = true;
                 this.pendingEvents.push({
                   type: 'dodge',
@@ -1853,15 +1894,18 @@ export class GameServer {
                   z: round2(p.z),
                 });
               } else {
-                const dist = Math.hypot(p.x - g.targetX, p.z - g.targetZ);
-                if (dist <= GAME_CONSTANTS.SEAGULL_STRIKE_RADIUS) {
-                  // Full HP -> left at 10 HP; below 100 HP -> dead.
-                  const dmg = seagullStrikeDamage(p.hp, p.maxHp);
-                  this.damagePlayer(
-                    p, dmg, g.id, 'Wild Seagull', 'seagull',
-                    strikeDirX, 0.65, strikeDirZ, now
-                  );
-                }
+                // Homing lock-on connects regardless of how far the player
+                // ran or what cover/smoke they hid behind. Snap the strike
+                // point to the player so feathers/feedback land on them.
+                g.targetX = p.x;
+                g.targetY = p.y + 0.5;
+                g.targetZ = p.z;
+                // Full HP -> left at 10 HP; below 100 HP -> dead.
+                const dmg = seagullStrikeDamage(p.hp, p.maxHp);
+                this.damagePlayer(
+                  p, dmg, g.id, 'Wild Seagull', 'seagull',
+                  strikeDirX, 0.65, strikeDirZ, now
+                );
               }
             }
           } else {
@@ -2053,6 +2097,8 @@ export class GameServer {
       player.scoreReachedAt = now;
       player.streak = 0;
       player.headshotStreak = 0;
+      player.streakExpiresAt = 0;
+      player.streakPausedRemainingMs = 0;
       player.wantedHeat = 0;
       player.smokeBombs = Math.max(player.smokeBombs, GAME_CONSTANTS.SMOKE_BOMB_START);
       this.spawnPlayer(player);
@@ -2565,7 +2611,7 @@ export class GameServer {
             smokeBombs: player.smokeBombs,
             coconuts: player.coconuts,
             wantedStars: Math.min(5, Math.ceil(player.wantedHeat)),
-            streak: now < player.streakExpiresAt ? player.streak : 0,
+            streak: now < player.streakExpiresAt || player.streakPausedRemainingMs > 0 ? player.streak : 0,
             isKing: player.id === this.kingId,
           }
         : undefined;

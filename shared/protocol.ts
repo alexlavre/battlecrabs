@@ -404,6 +404,10 @@ export interface ExplosionEvent {
   y: number;
   z: number;
   radius: number;
+  /** Concussion zone: survivors inside get dizziness/camera sway. The
+   * client derives intensity from its distance via concussionIntensity(). */
+  concussionRadius: number;
+  concussionMs: number;
   /** Knockback for the receiving client if it is in range (dir + power). */
   knockDirX: number;
   knockDirZ: number;

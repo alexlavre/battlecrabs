@@ -51,13 +51,16 @@
     <!-- Easter egg: cigarette-buff screen effect (green tint + edge blur) -->
     <div id="smoke-overlay" class="smoke-overlay" aria-hidden="true"></div>
 
+    <!-- Coconut-blast concussion: edge blur + vignette, decays over 5s -->
+    <div id="concussion-overlay" class="concussion-overlay" aria-hidden="true"></div>
+
     <!-- DIRECTIONAL YELLOW SEAGULL THREAT SCREEN-BORDER MARKER -->
     <div id="seagull-threat" class="seagull-threat hidden">
       <div id="seagull-edge-marker" class="seagull-edge-marker">
         <div class="seagull-chevron"></div>
       </div>
       <div id="seagull-prompt" class="seagull-prompt">
-        ⚠️ SEAGULL INCOMING · Press <b>[Q]</b> to hide under sand!
+        ⚠️ SEAGULL LOCKED ON · Burrow <b>[Q]</b> or roll <b>[V]</b> at the last instant!
       </div>
     </div>
 
@@ -171,6 +174,7 @@
       <!-- Bottom Center: Ultra-Sleek Minimal Weapon Bar + Context Prompt + Cover Badge + Injury HP Strip -->
       <div class="hud-bottom">
         <div id="smoke-buff-badge" class="smoke-buff-badge hidden"></div>
+        <div id="concussion-badge" class="concussion-badge hidden"></div>
         <div id="interact-prompt" class="interact-prompt hidden"></div>
         <div id="cover-badge" class="cover-badge hidden"></div>
         <div id="exposed-warning" class="exposed-warning hidden">
@@ -228,7 +232,7 @@
             <div class="help-row"><kbd>W A S D</kbd><span>Move (hold <kbd>Alt</kbd> for NPC stroll)</span></div>
             <div class="help-row"><kbd>Space</kbd><span>Jump</span></div>
             <div class="help-row"><kbd>Hold Shift</kbd><span>Sprint (3s stamina · eat near seaweed/starfish to recharge fast!)</span></div>
-            <div class="help-row"><kbd>Tap Shift / V</kbd><span>Directional Dodge-Roll (invulnerable frames!)</span></div>
+            <div class="help-row"><kbd>Tap Shift / V</kbd><span>Directional Dodge-Roll (i-frames · roll at the last instant to dodge a locked seagull!)</span></div>
             <div class="help-row"><kbd>C</kbd><span>Take Cover / Crouch behind rocks &amp; inside plants</span></div>
             <div class="help-row"><kbd>Left Click</kbd><span>Shoot Pistol (5/clip · headshot = instant KO, body 2-hit, limbs 4-hit) / Shotgun / Knife</span></div>
             <div class="help-row"><kbd>Hold Right Click</kbd><span>Zoom / Aim Down Sights (precision aim)</span></div>
@@ -236,9 +240,10 @@
             <div class="help-row"><kbd>F</kbd><span>Small Knife Slash (3-hit KO, close range)</span></div>
             <div class="help-row"><kbd>Hold E</kbd><span>Hide Gun (3s) · Loot Treasure Box (3s, +2 clips, +1 smoke bomb)</span></div>
             <div class="help-row"><kbd>Press E</kbd><span>Grab rare Island Shotgun pickup</span></div>
-            <div class="help-row"><kbd>Q / B</kbd><span>Burrow under sand (dodge seagulls — full HP → 10 HP, wounded → dead!)</span></div>
+            <div class="help-row"><kbd>Q / B</kbd><span>Burrow under sand (only sure seagull escape — they home in! Full HP → 10 HP, wounded → dead)</span></div>
             <div class="help-row"><kbd>G</kbd><span>Throw smoke bomb (1 on spawn · loot treasure boxes for more, max 3 · bury your gun inside it!)</span></div>
-            <div class="help-row"><kbd>H</kbd><span>Throw coconut bomb (rare pickup · 1.6s fuse · huge knockback)</span></div>
+            <div class="help-row"><kbd>H</kbd><span>Throw coconut bomb (rare pickup · 1.6s fuse · point-blank = instant kill · blast concusses survivors 5s)</span></div>
+            <div class="help-row"><kbd>💀 Death</kbd><span>Respawn takes 15s — YOU DIED, then spectate the beach. Killstreak timer pauses while dead.</span></div>
             <div class="help-row"><kbd>Press E</kbd><span>Grab coconut bomb pickup</span></div>
             <div class="help-row"><kbd>1 – 4</kbd><span>Proximity taunts (squeak + speech bubble)</span></div>
             <div class="help-row"><kbd>T</kbd><span>Say a crab thought (blend in!)</span></div>

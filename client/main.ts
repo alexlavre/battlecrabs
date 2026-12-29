@@ -25,6 +25,8 @@ const hitmarker = document.getElementById('hitmarker')!;
 const bloodOverlay = document.getElementById('blood-overlay')!;
 const damageFlash = document.getElementById('damage-flash')!;
 const smokeOverlay = document.getElementById('smoke-overlay')!;
+const concussionOverlay = document.getElementById('concussion-overlay')!;
+const concussionBadge = document.getElementById('concussion-badge')!;
 const smokeBuffBadge = document.getElementById('smoke-buff-badge')!;
 const seagullThreat = document.getElementById('seagull-threat')!;
 const seagullEdgeMarker = document.getElementById('seagull-edge-marker')!;
@@ -231,7 +233,7 @@ const engine = new BattleCrabsEngine(container, {
       seagullPrompt.innerHTML = 'SAFE UNDER SAND · Surfacing after seagull passes...';
     } else {
       seagullPrompt.className = 'seagull-prompt';
-      seagullPrompt.innerHTML = '⚠️ SEAGULL INCOMING · Press <b>[Q]</b> to hide under sand!';
+      seagullPrompt.innerHTML = '⚠️ SEAGULL LOCKED ON · Burrow <b>[Q]</b> or roll <b>[V]</b> at the last instant!';
     }
   },
   onToggleHelp: toggleHelp,
@@ -433,13 +435,28 @@ function renderHud(data: HudUpdateData): void {
     }
   }
 
-  if (self.alive && hpRatio < 0.85) {
-    const severity = Math.min(1, (0.85 - hpRatio) / 0.7);
+  // Coconut concussion overlay + badge (decays over 5s in the engine).
+  const conc = self.alive ? data.concussionIntensity : 0;
+  concussionOverlay.style.opacity = conc > 0.01 ? conc.toFixed(2) : '0';
+  concussionBadge.classList.toggle('hidden', conc <= 0.01);
+  if (conc > 0.01) {
+    concussionBadge.textContent = `🥥 CONCUSSED · ${(data.concussionRemainingMs / 1000).toFixed(1)}s`;
+  }
+
+  if (self.alive && (hpRatio < 0.85 || conc > 0.01)) {
+    const severity = hpRatio < 0.85 ? Math.min(1, (0.85 - hpRatio) / 0.7) : 0;
     bloodOverlay.style.opacity = `${(severity * 0.96).toFixed(2)}`;
     bloodOverlay.classList.toggle('pulsing', hpRatio <= 0.55);
+    const blurPx = (severity * 1.65 + conc * 2.6).toFixed(2);
+    const sat = (1 - severity * 0.42 - conc * 0.25).toFixed(2);
+    container.style.filter = `blur(${blurPx}px) saturate(${sat}) contrast(${(
+      1 +
+      severity * 0.12
+    ).toFixed(2)})`;
   } else {
     bloodOverlay.style.opacity = '0';
     bloodOverlay.classList.remove('pulsing');
+    container.style.filter = 'none';
   }
 
   // Hold-E 3-Second Bury OR Ammo Box Loot OR Underground Burrow OR Reloading bar
