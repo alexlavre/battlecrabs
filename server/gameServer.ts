@@ -7,6 +7,7 @@ import type {
   CrabActionState,
   CrabWire,
   GameEffectEvent,
+  HitZone,
   LeaderboardEntry,
   LeaderboardWire,
   SeagullWire,
@@ -131,6 +132,17 @@ function sanitizeName(raw: string): string {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/**
+ * Seagull strike damage: full HP -> left at SEAGULL_HP_REMAINING_PERCENT
+ * of max (100 -> 10); anything below full HP -> lethal.
+ */
+export function seagullStrikeDamage(hp: number, maxHp: number): number {
+  if (hp >= maxHp) {
+    return Math.round(hp - (maxHp * GAME_CONSTANTS.SEAGULL_HP_REMAINING_PERCENT) / 100);
+  }
+  return Math.ceil(hp);
 }
 
 export class GameServer {
@@ -586,16 +598,14 @@ export class GameServer {
     });
 
     if (rayRes.hitTarget) {
-      this.applyProjectileDamage(
-        shooter,
-        rayRes.hitTarget,
-        GAME_CONSTANTS.PISTOL_DAMAGE,
-        'pistol',
-        dx,
-        dy,
-        dz,
-        now
-      );
+      const zone = rayRes.zone ?? 'body';
+      const dmg =
+        zone === 'head'
+          ? GAME_CONSTANTS.PISTOL_HEADSHOT_DAMAGE
+          : zone === 'limb'
+            ? GAME_CONSTANTS.PISTOL_LIMB_DAMAGE
+            : GAME_CONSTANTS.PISTOL_DAMAGE;
+      this.applyProjectileDamage(shooter, rayRes.hitTarget, dmg, 'pistol', dx, dy, dz, now, zone);
     }
   }
 
@@ -641,7 +651,12 @@ export class GameServer {
     const pellets: Array<{ toX: number; toY: number; toZ: number }> = [];
     const damageMap = new Map<
       string,
-      { target: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string }; dmg: number }
+      {
+        target: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string };
+        dmg: number;
+        zone: HitZone;
+        headshot: boolean;
+      }
     >();
 
     for (let i = 0; i < GAME_CONSTANTS.SHOTGUN_PELLETS; i++) {
@@ -680,12 +695,31 @@ export class GameServer {
       });
 
       if (res.hitTarget) {
+        const zone = res.zone ?? 'body';
+        const pelletDmg =
+          GAME_CONSTANTS.SHOTGUN_PELLET_DAMAGE *
+          (zone === 'head'
+            ? GAME_CONSTANTS.SHOTGUN_HEADSHOT_MULTIPLIER
+            : zone === 'limb'
+              ? GAME_CONSTANTS.SHOTGUN_LIMB_MULTIPLIER
+              : 1);
         const tid = res.hitTarget.type === 'player' ? res.hitTarget.entity.id : res.hitTarget.id;
         const existing = damageMap.get(tid);
         if (existing) {
-          existing.dmg += GAME_CONSTANTS.SHOTGUN_PELLET_DAMAGE;
+          existing.dmg += pelletDmg;
+          if (zone === 'head') {
+            existing.headshot = true;
+            existing.zone = 'head';
+          } else if (existing.zone === 'limb' && zone === 'body') {
+            existing.zone = 'body';
+          }
         } else {
-          damageMap.set(tid, { target: res.hitTarget, dmg: GAME_CONSTANTS.SHOTGUN_PELLET_DAMAGE });
+          damageMap.set(tid, {
+            target: res.hitTarget,
+            dmg: pelletDmg,
+            zone,
+            headshot: zone === 'head',
+          });
         }
       }
     }
@@ -708,7 +742,10 @@ export class GameServer {
     });
 
     for (const entry of damageMap.values()) {
-      this.applyProjectileDamage(shooter, entry.target, entry.dmg, 'shotgun', dx, dy, dz, now);
+      this.applyProjectileDamage(
+        shooter, entry.target, Math.round(entry.dmg), 'shotgun', dx, dy, dz, now,
+        entry.zone, entry.headshot
+      );
     }
   }
 
@@ -726,6 +763,7 @@ export class GameServer {
     toY: number;
     toZ: number;
     hitTarget: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string } | null;
+    zone: HitZone | null;
   } {
     let maxDist: number = range;
     const layout = getWorldLayout();
@@ -753,16 +791,56 @@ export class GameServer {
     let closestT = maxDist;
     let hitTarget: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string } | null =
       null;
+    let hitZone: HitZone | null = null;
+
+    // Hit zones approximated with sub-spheres in crab-local space (forward
+    // is +Z local: eyes/claws at z~+0.44, body pivot y=0.52 in crabMesh).
+    // Nearest sub-sphere along the ray wins, so a claw in front of the shell
+    // takes the limb hit and a clean eye-line shot is a headshot.
+    const zoneHit = (
+      cx: number, cy: number, cz: number, rotY: number, scale: number, crouched: boolean
+    ): { t: number; zone: HitZone } | null => {
+      const fwdX = Math.sin(rotY);
+      const fwdZ = Math.cos(rotY);
+      const rightX = Math.cos(rotY);
+      const rightZ = -Math.sin(rotY);
+      const hScale = crouched ? 0.68 : 1; // cover crouch drops head/body
+      const zones: Array<{ zone: HitZone; lx: number; ly: number; lz: number; r: number }> = [
+        { zone: 'head', lx: 0, ly: 1.02, lz: 0.44, r: 0.26 }, // eyestalks only
+        { zone: 'body', lx: 0, ly: 0.52, lz: 0, r: 0.92 },
+        { zone: 'limb', lx: -0.66, ly: 0.56, lz: 0.44, r: 0.37 }, // left claw
+        { zone: 'limb', lx: 0.66, ly: 0.56, lz: 0.44, r: 0.37 }, // right claw
+        { zone: 'limb', lx: -0.88, ly: 0.3, lz: -0.05, r: 0.34 }, // left legs
+        { zone: 'limb', lx: 0.88, ly: 0.3, lz: -0.05, r: 0.34 }, // right legs
+      ];
+      let best: { t: number; zone: HitZone } | null = null;
+      let headT: number | null = null;
+      let bodyT: number | null = null;
+      for (const zn of zones) {
+        const wx = cx + (rightX * zn.lx + fwdX * zn.lz) * scale;
+        const wy = cy + zn.ly * hScale * scale;
+        const wz = cz + (rightZ * zn.lx + fwdZ * zn.lz) * scale;
+        const t = intersectRaySphere(ox, oy, oz, dx, dy, dz, wx, wy, wz, zn.r * scale);
+        if (t !== null && t > 0.2) {
+          if (zn.zone === 'head') headT = t;
+          if (zn.zone === 'body') bodyT = t;
+          if (best === null || t < best.t) best = { t, zone: zn.zone };
+        }
+      }
+      // The big body sphere would otherwise swallow eye-line shots a hair
+      // before the head sphere: a ray that reaches the head zone counts as
+      // a headshot unless it clearly drilled through the shell first
+      // (e.g. from behind, where body entry is well before head entry).
+      if (headT !== null && (bodyT === null || headT <= bodyT + 0.4 * scale)) {
+        return { t: Math.min(headT, bodyT ?? headT), zone: 'head' };
+      }
+      return best;
+    };
 
     for (const other of this.playersById.values()) {
       if (!other.joined || !other.alive || other.id === shooterId || other.state === 'burrowed') continue;
-
-      const isCrouched = other.state === 'cover';
-      const centerY = other.y + (isCrouched ? 0.3 : 0.55) * other.scale;
-      const hitR = GAME_CONSTANTS.PISTOL_HIT_RADIUS * (isCrouched ? 0.78 : 1.0) * other.scale;
-
-      const t = intersectRaySphere(ox, oy, oz, dx, dy, dz, other.x, centerY, other.z, hitR);
-      if (t !== null && t > 0.2 && t < closestT) {
+      const hit = zoneHit(other.x, other.y, other.z, other.rotY, other.scale, other.state === 'cover');
+      if (hit && hit.t < closestT) {
         // Dodge-Roll invulnerability frames (i-frames)!
         if (other.state === 'roll') {
           this.pendingEvents.push({
@@ -774,28 +852,19 @@ export class GameServer {
           });
           continue;
         }
-        closestT = t;
+        closestT = hit.t;
         hitTarget = { type: 'player', entity: other };
+        hitZone = hit.zone;
       }
     }
 
     for (const npc of this.npcManager.npcs.values()) {
       if (npc.state === 'dead') continue;
-      const t = intersectRaySphere(
-        ox,
-        oy,
-        oz,
-        dx,
-        dy,
-        dz,
-        npc.x,
-        npc.y + 0.55 * npc.scale,
-        npc.z,
-        GAME_CONSTANTS.PISTOL_HIT_RADIUS * npc.scale
-      );
-      if (t !== null && t > 0.2 && t < closestT) {
-        closestT = t;
+      const hit = zoneHit(npc.x, npc.y, npc.z, npc.rotY, npc.scale, false);
+      if (hit && hit.t < closestT) {
+        closestT = hit.t;
         hitTarget = { type: 'npc', id: npc.id };
+        hitZone = hit.zone;
       }
     }
 
@@ -804,6 +873,7 @@ export class GameServer {
       toY: oy + dy * closestT,
       toZ: oz + dz * closestT,
       hitTarget,
+      zone: hitZone,
     };
   }
 
@@ -815,10 +885,15 @@ export class GameServer {
     dx: number,
     dy: number,
     dz: number,
-    now: number
+    now: number,
+    zone: HitZone = 'body',
+    headshot: boolean = zone === 'head'
   ): void {
     if (hitTarget.type === 'player') {
-      this.damagePlayer(hitTarget.entity, dmg, shooter.id, shooter.name, weapon, dx, dy, dz, now, shooter);
+      this.damagePlayer(
+        hitTarget.entity, dmg, shooter.id, shooter.name, weapon, dx, dy, dz, now, shooter,
+        zone, headshot
+      );
     } else {
       const res = this.npcManager.damageNpc(hitTarget.id, dmg, now, shooter.x, shooter.z);
       if (res) {
@@ -833,6 +908,11 @@ export class GameServer {
           x: round2(res.npc.x),
           y: round2(res.npc.y),
           z: round2(res.npc.z),
+          zone,
+          headshot,
+          dirX: round2(dx),
+          dirY: round2(dy),
+          dirZ: round2(dz),
         });
         if (res.killed) {
           shooter.npcKills += 1;
@@ -845,6 +925,7 @@ export class GameServer {
             killerId: shooter.id,
             killerName: shooter.name,
             weapon,
+            headshot,
             x: round2(res.npc.x),
             y: round2(res.npc.y),
             z: round2(res.npc.z),
@@ -975,6 +1056,9 @@ export class GameServer {
             x: round2(res.npc.x),
             y: round2(res.npc.y),
             z: round2(res.npc.z),
+            dirX: round2(dx),
+            dirY: 0.25,
+            dirZ: round2(dz),
           });
           if (res.killed) {
             attacker.npcKills += 1;
@@ -1010,7 +1094,9 @@ export class GameServer {
     dirY: number,
     dirZ: number,
     now: number,
-    killerPlayer?: PlayerEntity
+    killerPlayer?: PlayerEntity,
+    zone?: HitZone,
+    headshot?: boolean
   ): void {
     if (!victim.alive) return;
     victim.hp = Math.max(0, victim.hp - damage);
@@ -1027,6 +1113,11 @@ export class GameServer {
       x: round2(victim.x),
       y: round2(victim.y),
       z: round2(victim.z),
+      zone,
+      headshot,
+      dirX: round2(dirX),
+      dirY: round2(dirY),
+      dirZ: round2(dirZ),
     });
 
     if (victim.hp <= 0) {
@@ -1053,6 +1144,7 @@ export class GameServer {
         killerId: attackerId,
         killerName: attackerName,
         weapon,
+        headshot,
         x: round2(victim.x),
         y: round2(victim.y),
         z: round2(victim.z),
@@ -1064,8 +1156,9 @@ export class GameServer {
   }
 
   /**
-   * Predator Seagulls: appear randomly every 8.5-15.5s.
-   * Exact 1 in 25 chance (4%) to dive-attack a live real player crab; otherwise attacks an NPC crab!
+   * Predator Seagulls: dive every 5.5-9.5s. Base 1-in-7 chance to target a
+   * real player (+2.5% per extra alive player, cap 40%); otherwise an NPC.
+   * A strike leaves a full-HP player at 10 HP and kills a wounded one.
    */
   private updatePredatorSeagulls(now: number): void {
     if (now >= this.nextSeagullAt && this.seagulls.length < 2) {
@@ -1146,16 +1239,11 @@ export class GameServer {
               } else {
                 const dist = Math.hypot(p.x - g.targetX, p.z - g.targetZ);
                 if (dist <= GAME_CONSTANTS.SEAGULL_STRIKE_RADIUS) {
+                  // Full HP -> left at 10 HP; below 100 HP -> dead.
+                  const dmg = seagullStrikeDamage(p.hp, p.maxHp);
                   this.damagePlayer(
-                    p,
-                    GAME_CONSTANTS.SEAGULL_PLAYER_DAMAGE,
-                    g.id,
-                    'Wild Seagull',
-                    'seagull',
-                    strikeDirX,
-                    0.65,
-                    strikeDirZ,
-                    now
+                    p, dmg, g.id, 'Wild Seagull', 'seagull',
+                    strikeDirX, 0.65, strikeDirZ, now
                   );
                 }
               }
@@ -1222,8 +1310,13 @@ export class GameServer {
 
   private spawnPredatorSeagull(now: number): void {
     const alivePlayers = Array.from(this.playersById.values()).filter((p) => p.joined && p.alive);
-    const attackPlayer =
-      alivePlayers.length > 0 && Math.random() < GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE;
+    const playerChance = Math.min(
+      GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX,
+      GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE +
+        Math.max(0, alivePlayers.length - 1) *
+          GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_PER_EXTRA_PLAYER
+    );
+    const attackPlayer = alivePlayers.length > 0 && Math.random() < playerChance;
 
     let targetId: string;
     let targetX: number;
@@ -1348,7 +1441,7 @@ export class GameServer {
         }
       }
 
-      // Check pistol reload completion (hit [R] to load 2 fresh bullets from a clip!)
+      // Check pistol reload completion (hit [R] to load 5 fresh bullets from a clip!)
       if (player.reloadStartAt !== null) {
         if (now - player.reloadStartAt >= GAME_CONSTANTS.PISTOL_RELOAD_MS) {
           player.reloadStartAt = null;

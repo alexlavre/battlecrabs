@@ -197,6 +197,12 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
         float wave = (h1 + h2 + h3) * amp;
         wp.y += wave;
 
+        // Gerstner-style horizontal pinch: crests sharpen and lean instead
+        // of purely bobbing up/down (cheap: 2 cosines, no extra geometry).
+        float pinch = amp * 0.55;
+        wp.x += (0.92 * cos(p1) * 0.55 + -0.45 * cos(p2) * 0.35) * pinch;
+        wp.z += (0.39 * cos(p1) * 0.55 + 0.89 * cos(p2) * 0.35) * pinch;
+
         float dHx = (cos(p1) * 0.55 * 0.12 + cos(p2) * 0.35 * -0.07 + cos(p3) * 0.22 * 0.21) * amp;
         float dHz = (cos(p1) * 0.55 * 0.05 + cos(p2) * 0.35 * 0.14 + cos(p3) * 0.22 * -0.21) * amp;
         vNormalApprox = normalize(vec3(-dHx, 1.0, -dHz));
@@ -218,6 +224,22 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
       varying float vWave;
       varying vec3 vNormalApprox;
 
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i);
+        float b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0));
+        float d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+      }
+
       float coastRadius(float angle) {
         float diff = angle - 0.55;
         diff = mod(diff + 3.14159265, 6.2831853) - 3.14159265;
@@ -234,10 +256,17 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
         float coastR = coastRadius(angle);
         float shoreDist = dist - coastR;
 
-        // Micro-ripple normal perturbation for crisp dancing water detail
-        float rx = sin(vWorldPos.x * 0.95 + uTime * 2.3) * cos(vWorldPos.z * 0.85 - uTime * 1.8) * 0.12;
-        float rz = cos(vWorldPos.x * 0.82 - uTime * 1.9) * sin(vWorldPos.z * 1.05 + uTime * 2.1) * 0.12;
+        // Two-octave micro-ripple normal detail (fine chop + broader swell
+        // facets) so sun glints break up instead of smearing.
+        float rx = sin(vWorldPos.x * 0.95 + uTime * 2.3) * cos(vWorldPos.z * 0.85 - uTime * 1.8) * 0.11
+                 + sin(vWorldPos.x * 2.6 - uTime * 3.4 + vWorldPos.z * 1.7) * 0.045;
+        float rz = cos(vWorldPos.x * 0.82 - uTime * 1.9) * sin(vWorldPos.z * 1.05 + uTime * 2.1) * 0.11
+                 + cos(vWorldPos.z * 2.9 + uTime * 3.1 - vWorldPos.x * 1.4) * 0.045;
         vec3 N = normalize(vNormalApprox + vec3(rx, 0.0, rz));
+
+        // Animated foam breakup noise, reused by whitecaps + surf bands.
+        float foamNoise = vnoise(vWorldPos.xz * 0.55 + vec2(uTime * 0.22, -uTime * 0.17)) * 0.65
+                        + vnoise(vWorldPos.xz * 1.7 - vec2(uTime * 0.35, uTime * 0.28)) * 0.35;
         vec3 V = normalize(cameraPosition - vWorldPos);
 
         // Depth-based color transition + turquoise subsurface wave-crest glow!
@@ -271,19 +300,20 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
         // Subtle wind-swept open-water whitecaps
         float p1 = sin(vWorldPos.x * 0.25 + uTime * 1.2 + sin(vWorldPos.z * 0.21 + uTime));
         float p2 = cos(vWorldPos.z * 0.24 - uTime * 1.05 + cos(vWorldPos.x * 0.18));
-        float crest = smoothstep(0.78, 0.89, (p1 * p2) * 0.5 + 0.5 + vWave * 0.48);
-        waterCol = mix(waterCol, uFoamColor, crest * 0.26);
+        float crest = smoothstep(0.74, 0.9, (p1 * p2) * 0.5 + 0.5 + vWave * 0.48 + (foamNoise - 0.5) * 0.34);
+        waterCol = mix(waterCol, uFoamColor, crest * 0.3);
 
         // Multi-band organic lapping surf foam against the island shore
         float wavePush = sin(uTime * 1.9 + angle * 3.0) * 1.35 + cos(uTime * 1.2 - angle * 5.0) * 0.45;
         float foamBreak = sin(angle * 28.0 + uTime * 2.2) * 0.35;
-        float foam1 = 1.0 - smoothstep(0.0, 1.85, abs(shoreDist - (0.95 + wavePush * 0.55 + foamBreak)));
-        float foam2 = 1.0 - smoothstep(0.0, 1.35, abs(shoreDist - (5.6 + wavePush - foamBreak)));
-        float innerFoam = smoothstep(2.4, -0.5, shoreDist);
-        float totalFoam = clamp(max(max(foam1 * 0.88, foam2 * 0.44), innerFoam * 0.62), 0.0, 1.0);
+        float lace = (foamNoise - 0.5) * 1.7; // ragged, organic foam edges
+        float foam1 = 1.0 - smoothstep(0.0, 1.85, abs(shoreDist - (0.95 + wavePush * 0.55 + foamBreak + lace)));
+        float foam2 = 1.0 - smoothstep(0.0, 1.35, abs(shoreDist - (5.6 + wavePush - foamBreak + lace * 0.7)));
+        float innerFoam = smoothstep(2.4, -0.5, shoreDist) * (0.55 + foamNoise * 0.65);
+        float totalFoam = clamp(max(max(foam1 * 0.92, foam2 * 0.46), innerFoam * 0.66), 0.0, 1.0);
         waterCol = mix(waterCol, uFoamColor, smoothstep(0.28, 0.6, totalFoam) * 0.88);
 
-        float alpha = mix(0.66, 0.98, smoothstep(-1.0, 14.0, shoreDist));
+        float alpha = mix(0.58, 0.98, smoothstep(-1.0, 14.0, shoreDist));
         alpha = max(alpha, smoothstep(0.3, 0.6, totalFoam) * 0.95);
 
         // Warm golden horizon haze blend

@@ -16,6 +16,9 @@ export type CrabActionState =
 
 export type WeaponVisualState = 'hidden' | 'pistol' | 'shotgun' | 'knife';
 
+/** Server-side projectile hit zone on a crab (knife/seagull have no zones). */
+export type HitZone = 'head' | 'body' | 'limb';
+
 // ---------------------------------------------------------------------------
 // Compact snapshot wire encoding (perf).
 //
@@ -205,6 +208,14 @@ export interface HitEvent {
   x: number;
   y: number;
   z: number;
+  /** Projectile zone that was struck (absent for knife/seagull). */
+  zone?: HitZone;
+  /** True when a head-zone hit landed (pistol headshot / shotgun head pellet). */
+  headshot?: boolean;
+  /** Attack direction (attacker -> victim) for directional blood spray. */
+  dirX?: number;
+  dirY?: number;
+  dirZ?: number;
 }
 
 export interface KillEvent {
@@ -216,6 +227,8 @@ export interface KillEvent {
   killerId: string;
   killerName: string;
   weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull';
+  /** Killing blow struck the head zone. */
+  headshot?: boolean;
   x: number;
   y: number;
   z: number;

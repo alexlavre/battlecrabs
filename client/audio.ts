@@ -202,6 +202,35 @@ export class SoundManager {
     osc.stop(now + 0.065);
   }
 
+  /** Distinct crack + high ping for a headshot, unmistakable vs hitmarker. */
+  public playHeadshot(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Sharp crack
+    const crack = this.ctx.createOscillator();
+    const cg = this.ctx.createGain();
+    crack.type = 'square';
+    crack.frequency.setValueAtTime(2400, now);
+    crack.frequency.exponentialRampToValueAtTime(300, now + 0.05);
+    cg.gain.setValueAtTime(0.28, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    crack.connect(cg);
+    cg.connect(this.ctx.destination);
+    crack.start(now);
+    crack.stop(now + 0.07);
+    // Ringing ping on top
+    const ping = this.ctx.createOscillator();
+    const pg = this.ctx.createGain();
+    ping.type = 'sine';
+    ping.frequency.setValueAtTime(2093, now + 0.02);
+    pg.gain.setValueAtTime(0.22, now + 0.02);
+    pg.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
+    ping.connect(pg);
+    pg.connect(this.ctx.destination);
+    ping.start(now + 0.02);
+    ping.stop(now + 0.36);
+  }
+
   public playDryClick(): void {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

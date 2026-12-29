@@ -10,20 +10,32 @@ export const GAME_CONSTANTS = {
   CRAB_MAX_SCALE: 1.28,
   CRAB_BASE_RADIUS: 0.72,
 
-  // Health & damage (2 direct pistol hits = 100 dmg; 3 knife hits = 102 dmg)
+  // Health & damage. Pistol hit zones: headshot = instant kill, body = 50
+  // (2 hits), limbs/claws/legs = 25 (4 hits, a full 5-round mag minus one).
+  // Knife stays flat 34 (3 hits) with no zones; shotgun pellets scale by zone.
   CRAB_MAX_HP: 100,
-  PISTOL_DAMAGE: 50,
+  PISTOL_DAMAGE: 50, // body zone
+  PISTOL_HEADSHOT_DAMAGE: 150, // head zone: one-shot kill from full HP
+  PISTOL_LIMB_DAMAGE: 25, // limb zone: 4 hits to kill
   KNIFE_DAMAGE: 34,
-  SEAGULL_PLAYER_DAMAGE: 55,
+  // Seagull strike rule: a full-HP player is left at this % of max HP
+  // (10 HP); a player below full HP is killed outright.
+  SEAGULL_HP_REMAINING_PERCENT: 10,
+  // Below this HP a crab visibly bleeds: drips + ground blood pools (client).
+  BLEED_HP_THRESHOLD: 35,
   REGEN_DELAY_MS: 8000,
   REGEN_COVER_DELAY_MS: 5500,
   REGEN_HP_PER_SEC: 4.5,
   REGEN_COVER_HP_PER_SEC: 8.5,
 
-  // Predator seagulls (3 seconds to react when targeted!)
-  SEAGULL_MIN_INTERVAL_MS: 8500,
-  SEAGULL_MAX_INTERVAL_MS: 15500,
-  SEAGULL_PLAYER_CHANCE: 1 / 25, // Exactly 1 in 25 chance to target a real player!
+  // Predator seagulls (3 seconds to react when targeted!). Dives every
+  // 5.5-9.5s; base 1-in-7 chance to target a real player (was 1-in-25),
+  // +2.5% per extra alive player, capped at 40%.
+  SEAGULL_MIN_INTERVAL_MS: 5500,
+  SEAGULL_MAX_INTERVAL_MS: 9500,
+  SEAGULL_PLAYER_CHANCE: 1 / 7,
+  SEAGULL_PLAYER_CHANCE_PER_EXTRA_PLAYER: 0.025,
+  SEAGULL_PLAYER_CHANCE_MAX: 0.4,
   SEAGULL_DIVE_MS: 3000,
   SEAGULL_ESCAPE_MS: 2400,
   SEAGULL_STRIKE_RADIUS: 2.6,
@@ -55,12 +67,12 @@ export const GAME_CONSTANTS = {
   ROLL_DURATION_MS: 440,
   ROLL_COOLDOWN_MS: 1050,
 
-  PISTOL_MAG_SIZE: 2,
+  PISTOL_MAG_SIZE: 5,
   PISTOL_INITIAL_CLIPS: 3,
   PISTOL_RELOAD_MS: 1500,
   PISTOL_RANGE: 48,
   PISTOL_COOLDOWN_MS: 520,
-  PISTOL_HIT_RADIUS: 1.05,
+  // Hit zones are sub-spheres in gameServer.castProjectileRay (head/body/limb).
 
   // Small Ammo Treasure Boxes (hold E for 3s to add +2 clips; random spawns up to cap)
   AMMO_BOX_INITIAL_COUNT: 2,
@@ -74,7 +86,9 @@ export const GAME_CONSTANTS = {
   // Special Island Shotgun Pickup (close-range multi-pellet 1-hit kill!)
   SHOTGUN_AMMO: 3,
   SHOTGUN_PELLETS: 7,
-  SHOTGUN_PELLET_DAMAGE: 26, // 4+ pellets at close range = instant 100+ HP 1-hit KO!
+  SHOTGUN_PELLET_DAMAGE: 26, // body pellet; head pellet x2, limb pellet x0.5 (see zone multipliers)
+  SHOTGUN_HEADSHOT_MULTIPLIER: 2,
+  SHOTGUN_LIMB_MULTIPLIER: 0.5,
   SHOTGUN_RANGE: 14.5,
   SHOTGUN_SPREAD: 0.145, // conical spread radians
   SHOTGUN_COOLDOWN_MS: 880,

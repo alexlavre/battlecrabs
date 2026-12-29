@@ -582,6 +582,23 @@ kbd {
   background: var(--coral);
 }
 
+/* Headshot: bigger, gold-red, longer-lived X */
+.hitmarker.headshot-hit {
+  width: 38px;
+  height: 38px;
+  margin-left: -19px;
+  margin-top: -19px;
+}
+
+.hitmarker.headshot-hit::before,
+.hitmarker.headshot-hit::after {
+  left: 17px;
+  width: 4px;
+  height: 38px;
+  background: #ffb02e;
+  box-shadow: 0 0 10px rgba(255, 60, 30, 0.95), 0 0 4px rgba(0, 0, 0, 0.8);
+}
+
 .hitmarker::before {
   transform: rotate(45deg);
 }

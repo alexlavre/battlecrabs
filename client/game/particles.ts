@@ -101,6 +101,15 @@ const tracerMat = new THREE.MeshBasicMaterial({
   opacity: 0.95,
 });
 
+const rippleGeo = new THREE.RingGeometry(0.42, 0.52, 24);
+rippleGeo.rotateX(-Math.PI / 2);
+const rippleMat = new THREE.MeshBasicMaterial({
+  color: 0xeafcff,
+  transparent: true,
+  opacity: 0.55,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+});
 const featherGeo = new THREE.PlaneGeometry(0.32, 0.12);
 const featherWhiteMat = new THREE.MeshBasicMaterial({
   color: 0xf4f0e8,
@@ -111,13 +120,36 @@ const featherGrayMat = new THREE.MeshBasicMaterial({
   side: THREE.DoubleSide,
 });
 
+const MAX_PARTICLES = 420;
+const MAX_DECALS = 90;
+
 export class ParticleSystem {
   private readonly group = new THREE.Group();
   private particles: Particle[] = [];
+  // Reused particle meshes (geometry/material swapped on checkout) so a
+  // firefight does not allocate a Mesh per droplet.
+  private meshPool: THREE.Mesh[] = [];
+
+  private obtainMesh(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh | null {
+    if (this.particles.length >= MAX_PARTICLES) return null;
+    const mesh = this.meshPool.pop() ?? new THREE.Mesh(geo, mat);
+    mesh.geometry = geo;
+    mesh.material = mat;
+    mesh.rotation.set(0, 0, 0);
+    mesh.scale.setScalar(1);
+    this.group.add(mesh);
+    return mesh;
+  }
+
+  private releaseMesh(mesh: THREE.Mesh): void {
+    this.group.remove(mesh);
+    if (this.meshPool.length < MAX_PARTICLES) this.meshPool.push(mesh);
+  }
   private tracers: Tracer[] = [];
   private decals: GroundDecal[] = [];
   private ragdolls: RagdollBody[] = [];
   private flashes: MuzzleFlash[] = [];
+  private ripples: GroundDecal[] = [];
 
   constructor(scene: THREE.Scene) {
     scene.add(this.group);
@@ -125,11 +157,11 @@ export class ParticleSystem {
 
   public spawnSandPuff(x: number, y: number, z: number, count = 4, power = 1): void {
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(puffGeo, sandMat);
+      const mesh = this.obtainMesh(puffGeo, sandMat);
+      if (!mesh) return;
       const a = Math.random() * Math.PI * 2;
       const spd = (1.2 + Math.random() * 2.4) * power;
       mesh.position.set(x + Math.cos(a) * 0.25, y + 0.15, z + Math.sin(a) * 0.25);
-      this.group.add(mesh);
       this.particles.push({
         mesh,
         vx: Math.cos(a) * spd,
@@ -147,11 +179,11 @@ export class ParticleSystem {
 
   public spawnWaterSplash(x: number, y: number, z: number, count = 4): void {
     for (let i = 0; i < count; i++) {
-      const mesh = new THREE.Mesh(puffGeo, splashMat);
+      const mesh = this.obtainMesh(puffGeo, splashMat);
+      if (!mesh) return;
       const a = Math.random() * Math.PI * 2;
       const spd = 1.0 + Math.random() * 2.0;
       mesh.position.set(x, y + 0.1, z);
-      this.group.add(mesh);
       this.particles.push({
         mesh,
         vx: Math.cos(a) * spd,
@@ -189,14 +221,14 @@ export class ParticleSystem {
     for (let i = 0; i < 11; i++) {
       const isFlash = i < 2;
       const isSpark = i >= 2 && i < 6;
-      const mesh = new THREE.Mesh(
+      const mesh = this.obtainMesh(
         isSpark ? sparkGeo : puffGeo,
         isFlash ? flashMat : isSpark ? sparkMat : i % 2 === 0 ? smokeMat : darkSmokeMat
       );
+      if (!mesh) continue;
       const spread = isSpark ? 3.4 : 1.6;
       const fwdPush = isSpark ? 5.5 + Math.random() * 4 : 1.8 + Math.random() * 2.2;
       mesh.position.set(fx, fy, fz);
-      this.group.add(mesh);
       this.particles.push({
         mesh,
         vx: dir.x * fwdPush + (Math.random() - 0.5) * spread,
@@ -264,14 +296,14 @@ export class ParticleSystem {
     for (let i = 0; i < 18; i++) {
       const isFlash = i < 4;
       const isSpark = i >= 4 && i < 10;
-      const mesh = new THREE.Mesh(
+      const mesh = this.obtainMesh(
         isSpark ? sparkGeo : puffGeo,
         isFlash ? flashMat : isSpark ? sparkMat : i % 2 === 0 ? smokeMat : darkSmokeMat
       );
+      if (!mesh) continue;
       const spread = isSpark ? 5.2 : 2.8;
       const fwdPush = isSpark ? 7.5 + Math.random() * 5 : 2.2 + Math.random() * 3.0;
       mesh.position.set(fx, fy, fz);
-      this.group.add(mesh);
       this.particles.push({
         mesh,
         vx: dir.x * fwdPush + (Math.random() - 0.5) * spread,
@@ -307,11 +339,11 @@ export class ParticleSystem {
    */
   public spawnGoldenBurst(x: number, y: number, z: number): void {
     for (let i = 0; i < 16; i++) {
-      const mesh = new THREE.Mesh(sparkGeo, i % 2 === 0 ? flashMat : sparkMat);
+      const mesh = this.obtainMesh(sparkGeo, i % 2 === 0 ? flashMat : sparkMat);
+      if (!mesh) continue;
       const a = Math.random() * Math.PI * 2;
       const spd = 2.0 + Math.random() * 4.5;
       mesh.position.set(x, y + 0.5, z);
-      this.group.add(mesh);
       this.particles.push({
         mesh,
         vx: Math.cos(a) * spd,
@@ -334,30 +366,87 @@ export class ParticleSystem {
     x: number,
     y: number,
     z: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull'
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull',
+    dirX = 0,
+    dirY = 0.3,
+    dirZ = 0,
+    zone?: 'head' | 'body' | 'limb'
   ): void {
-    const count = weapon === 'shotgun' ? 18 : weapon === 'pistol' ? 12 : 9;
+    // Violent directional burst: most blood/chunks spray AWAY from the
+    // shooter along the shot direction in a cone, the rest erupts radially.
+    const headshot = zone === 'head';
+    const count =
+      weapon === 'shotgun' ? 36 : weapon === 'pistol' ? (headshot ? 34 : 26) : weapon === 'seagull' ? 24 : 18;
+    const len = Math.hypot(dirX, dirY, dirZ) || 1;
+    const nx = dirX / len, ny = dirY / len, nz = dirZ / len;
+    const originY = y + (headshot ? 0.95 : 0.55);
     for (let i = 0; i < count; i++) {
-      const isShard = i % 3 === 0;
-      const mesh = new THREE.Mesh(isShard ? shardGeo : dropGeo, isShard ? shellShardMat : goreBrightMat);
-      mesh.position.set(x, y + 0.55, z);
-      this.group.add(mesh);
+      const isShard = i % 4 === 0;
+      const isMist = i % 7 === 3;
+      const mesh = this.obtainMesh(
+        isShard ? shardGeo : isMist ? puffGeo : dropGeo,
+        isShard ? shellShardMat : isMist ? goreDarkMat : i % 2 === 0 ? goreBrightMat : goreDarkMat
+      );
+      if (!mesh) break;
+      mesh.position.set(x, originY, z);
+      const directional = i % 10 < 7; // 70% cone spray, 30% radial eruption
       const a = Math.random() * Math.PI * 2;
-      const spd = 2.5 + Math.random() * 5.2;
+      const radialSpd = 2.2 + Math.random() * 4.6;
+      const coneSpd = 6.5 + Math.random() * (headshot ? 10.5 : 8.5);
+      const spread = 2.6 + Math.random() * 2.4;
       this.particles.push({
         mesh,
-        vx: Math.cos(a) * spd,
-        vy: 2.5 + Math.random() * 4.5,
-        vz: Math.sin(a) * spd,
-        gravity: 19,
+        vx: directional ? nx * coneSpd + (Math.random() - 0.5) * spread : Math.cos(a) * radialSpd,
+        vy: directional
+          ? Math.abs(ny) * coneSpd * 0.5 + 2.6 + Math.random() * 5.2
+          : 3.0 + Math.random() * 5.4,
+        vz: directional ? nz * coneSpd + (Math.random() - 0.5) * spread : Math.sin(a) * radialSpd,
+        gravity: isMist ? 6 : 20,
         life: 0,
-        maxLife: 0.42 + Math.random() * 0.25,
-        startScale: isShard ? 0.8 : 0.95,
-        endScale: 0.1,
-        spin: 12,
-        leaveSplatter: !isShard && i % 4 === 0,
+        maxLife: isMist ? 0.55 + Math.random() * 0.3 : 0.5 + Math.random() * 0.4,
+        startScale: isShard ? 1.05 : isMist ? 1.5 : 1.25,
+        endScale: isMist ? 2.6 : 0.08,
+        spin: 15,
+        leaveSplatter: !isShard && !isMist && i % 3 === 0,
       });
     }
+    // Immediate splatter under the victim so every solid hit marks the sand.
+    this.spawnSplatterDecal(x, z, headshot ? 1.15 : 0.8);
+  }
+
+  /** Single blood drip from a low-HP crab (see BLEED_HP_THRESHOLD). */
+  public spawnBloodDrip(x: number, y: number, z: number): void {
+    const mesh = this.obtainMesh(dropGeo, goreDarkMat);
+    if (!mesh) return;
+    mesh.position.set(x + (Math.random() - 0.5) * 0.5, y + 0.42, z + (Math.random() - 0.5) * 0.5);
+    this.particles.push({
+      mesh,
+      vx: (Math.random() - 0.5) * 0.5,
+      vy: -0.4,
+      vz: (Math.random() - 0.5) * 0.5,
+      gravity: 15,
+      life: 0,
+      maxLife: 0.5,
+      startScale: 0.85,
+      endScale: 0.5,
+      spin: 2,
+      leaveSplatter: true,
+    });
+  }
+
+  /** Fading blood pool left by a bleeding crab; gone after ~8s. */
+  public spawnBloodPool(x: number, z: number): void {
+    this.spawnSplatterDecal(x, z, 0.55 + Math.random() * 0.5, 8);
+  }
+
+  /** Expanding ripple ring where a crab wades through shallow water. */
+  public spawnWaterRipple(x: number, z: number): void {
+    if (this.ripples.length >= 40) return;
+    const mesh = new THREE.Mesh(rippleGeo, rippleMat.clone());
+    mesh.position.set(x, 0.045, z);
+    mesh.scale.setScalar(0.5);
+    this.group.add(mesh);
+    this.ripples.push({ mesh, life: 0, maxLife: 0.9 });
   }
 
   /**
@@ -366,7 +455,8 @@ export class ParticleSystem {
   public spawnFeatherBurst(x: number, y: number, z: number): void {
     this.spawnSandPuff(x, y, z, 7, 1.25);
     for (let i = 0; i < 16; i++) {
-      const mesh = new THREE.Mesh(featherGeo, i % 3 === 0 ? featherGrayMat : featherWhiteMat);
+      const mesh = this.obtainMesh(featherGeo, i % 3 === 0 ? featherGrayMat : featherWhiteMat);
+      if (!mesh) continue;
       mesh.position.set(x + (Math.random() - 0.5) * 0.6, y + 0.8, z + (Math.random() - 0.5) * 0.6);
       this.group.add(mesh);
       const a = Math.random() * Math.PI * 2;
@@ -515,9 +605,9 @@ export class ParticleSystem {
     for (let i = 0; i < sprayCount; i++) {
       const isShard = i % 4 === 0;
       const mat = isShard ? shellShardMat : i % 2 === 0 ? goreBrightMat : goreDarkMat;
-      const mesh = new THREE.Mesh(isShard ? shardGeo : dropGeo, mat);
+      const mesh = this.obtainMesh(isShard ? shardGeo : dropGeo, mat);
+      if (!mesh) break;
       mesh.position.set(x, y + 0.55 * scale, z);
-      this.group.add(mesh);
 
       const cone = (Math.random() - 0.5) * 1.6;
       const speed = 4.0 + Math.random() * (isPlayer ? 11.5 : 8.5);
@@ -541,8 +631,9 @@ export class ParticleSystem {
     this.spawnSplatterDecal(x, z, (0.95 + Math.random() * 0.55) * scale);
   }
 
-  private spawnSplatterDecal(x: number, z: number, scale: number): void {
-    if (this.decals.length > 40) {
+  private spawnSplatterDecal(x: number, z: number, scale: number, lifeSec = 9.0): void {
+    if (getTerrainHeight(x, z) < -0.12) return; // no pools under water
+    while (this.decals.length >= MAX_DECALS) {
       const old = this.decals.shift();
       if (old) this.group.remove(old.mesh);
     }
@@ -551,7 +642,7 @@ export class ParticleSystem {
     mesh.rotation.y = Math.random() * Math.PI * 2;
     mesh.scale.set(scale * (0.8 + Math.random() * 0.5), 1, scale * (0.8 + Math.random() * 0.5));
     this.group.add(mesh);
-    this.decals.push({ mesh, life: 0, maxLife: 9.0 });
+    this.decals.push({ mesh, life: 0, maxLife: lifeSec });
   }
 
   public spawnBuriedGunMound(x: number, y: number, z: number): void {
@@ -643,7 +734,7 @@ export class ParticleSystem {
       const p = this.particles[i];
       p.life += dt;
       if (p.life >= p.maxLife) {
-        this.group.remove(p.mesh);
+        this.releaseMesh(p.mesh);
         this.particles.splice(i, 1);
         continue;
       }
@@ -659,7 +750,7 @@ export class ParticleSystem {
         const gY = getTerrainHeight(p.mesh.position.x, p.mesh.position.z);
         if (p.mesh.position.y <= gY + 0.06) {
           this.spawnSplatterDecal(p.mesh.position.x, p.mesh.position.z, 0.45 + Math.random() * 0.4);
-          this.group.remove(p.mesh);
+          this.releaseMesh(p.mesh);
           this.particles.splice(i, 1);
           continue;
         }
@@ -682,6 +773,21 @@ export class ParticleSystem {
       }
       const mat = tr.line.material as THREE.MeshBasicMaterial;
       mat.opacity = 1 - tr.life / tr.maxLife;
+    }
+
+    // 4b. Update wading ripples: expand + fade.
+    for (let i = this.ripples.length - 1; i >= 0; i--) {
+      const r = this.ripples[i];
+      r.life += dt;
+      if (r.life >= r.maxLife) {
+        this.group.remove(r.mesh);
+        (r.mesh.material as THREE.Material).dispose();
+        this.ripples.splice(i, 1);
+        continue;
+      }
+      const t = r.life / r.maxLife;
+      r.mesh.scale.setScalar(0.5 + t * 2.1);
+      (r.mesh.material as THREE.MeshBasicMaterial).opacity = 0.55 * (1 - t);
     }
 
     // 5. Update decals (splatter pools & buried gun mounds)

@@ -695,11 +695,13 @@ export class CrabVisual {
       this.groundShadow.visible = true;
     }
 
-    // Hit flinch wobble when damaged
+    // Hit flinch wobble when damaged (violent snap + squash)
     if (this.hitFlinch > 0) {
-      this.hitFlinch = Math.max(0, this.hitFlinch - dt * 5.0);
-      this.bodyPivot.rotation.z += Math.sin(this.hitFlinch * Math.PI * 3) * 0.35 * this.hitFlinch;
-      this.bodyPivot.scale.multiplyScalar(1 + this.hitFlinch * 0.1);
+      this.hitFlinch = Math.max(0, this.hitFlinch - dt * 4.2);
+      this.bodyPivot.rotation.z += Math.sin(this.hitFlinch * Math.PI * 3) * 0.5 * this.hitFlinch;
+      this.bodyPivot.rotation.x -= this.hitFlinch * 0.22;
+      this.bodyPivot.position.y += this.hitFlinch * 0.07;
+      this.bodyPivot.scale.multiplyScalar(1 + this.hitFlinch * 0.14);
     }
 
     // Firearm draw + punchy recoil kick
@@ -745,6 +747,16 @@ export class CrabVisual {
       this.rightLegs[i].hip.rotation.z = isAirborne ? -0.35 : liftR;
       this.rightLegs[i].hip.rotation.y = -strideR;
       this.rightLegs[i].knee.rotation.z = isAirborne ? -0.25 : -liftR * 0.6;
+    }
+
+    // Wading bob: in shallow water the body rides the swell and rocks
+    // gently; deeper = stronger. Purely visual, root stays server-true.
+    if (groundY < 0 && this.state !== 'burrowed' && this.state !== 'roll') {
+      const depth = Math.min(1, -groundY / 0.72);
+      const phase = time * 2.3 + this.root.position.x * 0.35 + this.root.position.z * 0.28;
+      this.bodyPivot.position.y += Math.sin(phase) * 0.055 * depth + depth * 0.05;
+      this.bodyPivot.rotation.z += Math.sin(phase * 0.8) * 0.05 * depth;
+      this.bodyPivot.rotation.x += Math.cos(phase * 0.66) * 0.035 * depth;
     }
 
     // Raise chat bubble above HP bar if both are visible

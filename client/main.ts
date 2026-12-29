@@ -115,10 +115,13 @@ const engine = new BattleCrabsEngine(container, {
     if (recoilTimeout !== null) clearTimeout(recoilTimeout);
     recoilTimeout = window.setTimeout(() => crosshair.classList.remove('kicked'), 135);
   },
-  onHitmarker: (isPlayer) => {
-    hitmarker.className = `hitmarker ${isPlayer ? 'player-hit' : ''}`;
+  onHitmarker: (isPlayer, headshot) => {
+    hitmarker.className = `hitmarker ${isPlayer ? 'player-hit' : ''} ${headshot ? 'headshot-hit' : ''}`;
     if (hitmarkerTimeout !== null) clearTimeout(hitmarkerTimeout);
-    hitmarkerTimeout = window.setTimeout(() => hitmarker.classList.add('hidden'), 180);
+    hitmarkerTimeout = window.setTimeout(
+      () => hitmarker.classList.add('hidden'),
+      headshot ? 340 : 180
+    );
   },
   onDamageFlash: () => {
     damageFlash.classList.add('active');
@@ -393,7 +396,7 @@ function renderHud(data: HudUpdateData): void {
       weaponStatus.className = 'status-dot hidden-tag';
     }
   } else if (self.ammo > 0 || self.clips > 0) {
-    const magSize = self.maxAmmo || 2;
+    const magSize = self.maxAmmo || 5;
     const key = `p:${self.ammo}/${magSize}`;
     if (lastWeaponKey !== key) {
       lastWeaponKey = key;

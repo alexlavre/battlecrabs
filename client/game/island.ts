@@ -14,6 +14,9 @@ import {
 } from '../../shared/worldData';
 import {
   createStylizedMaterial,
+  getBarkTexture,
+  getGrassTexture,
+  getLeafTexture,
   getRockTexture,
   getSandTexture,
   getWoodTexture,
@@ -166,15 +169,22 @@ function buildTerrainMesh(): { mesh: THREE.Mesh; uniforms: { uTime: { value: num
       tmp.copy(cGrass).lerp(cLushGrass, t);
     }
 
-    colors[i * 3] = tmp.r;
-    colors[i * 3 + 1] = tmp.g;
-    colors[i * 3 + 2] = tmp.b;
+    // Patchiness so large sand/grass fields never read as flat color:
+    // low-frequency mottling + fine grain jitter, deterministic per vertex.
+    const patch =
+      Math.sin(x * 0.16 + Math.sin(z * 0.11) * 2.4) * Math.cos(z * 0.13 + Math.sin(x * 0.09) * 2.1);
+    const grain = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+    const shade = 0.94 + patch * 0.055 + (grain - Math.floor(grain) - 0.5) * 0.045;
+    colors[i * 3] = tmp.r * shade;
+    colors[i * 3 + 1] = tmp.g * shade;
+    colors[i * 3 + 2] = tmp.b * shade;
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
 
   const sandTex = getSandTexture();
+  const grassTex = getGrassTexture();
   const terrainUniforms = { uTime: { value: 0 } };
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
@@ -188,6 +198,7 @@ function buildTerrainMesh(): { mesh: THREE.Mesh; uniforms: { uTime: { value: num
   // Custom shader injection: wet shoreline reflection, sunlit sand sparkles, and shallow underwater caustics!
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = terrainUniforms.uTime;
+    shader.uniforms.uGrassTex = { value: grassTex };
     shader.vertexShader =
       `varying vec3 vTerrainWorldPos;\n` +
       shader.vertexShader.replace(
@@ -198,8 +209,22 @@ function buildTerrainMesh(): { mesh: THREE.Mesh; uniforms: { uTime: { value: num
         `
       );
     shader.fragmentShader =
-      `uniform float uTime;\nvarying vec3 vTerrainWorldPos;\n` +
+      `uniform float uTime;\nuniform sampler2D uGrassTex;\nvarying vec3 vTerrainWorldPos;\n` +
       shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `
+          #include <map_fragment>
+          // Blend real grass texture over the sand map above the dune line,
+          // sampled in world space (two scales) so tiling is not obvious.
+          float grassMask = smoothstep(2.85, 3.7, vTerrainWorldPos.y);
+          if (grassMask > 0.001) {
+            vec3 g1 = texture2D(uGrassTex, vTerrainWorldPos.xz * 0.16).rgb;
+            vec3 g2 = texture2D(uGrassTex, vTerrainWorldPos.xz * 0.045 + 0.37).rgb;
+            vec3 grassCol = mix(g1, g2, 0.45) * 1.55;
+            diffuseColor.rgb = mix(diffuseColor.rgb, grassCol, grassMask);
+          }
+        `
+      ).replace(
         '#include <roughnessmap_fragment>',
         `
           #include <roughnessmap_fragment>
@@ -233,10 +258,20 @@ function buildTerrainMesh(): { mesh: THREE.Mesh; uniforms: { uTime: { value: num
   return { mesh, uniforms: terrainUniforms };
 }
 
-const trunkMat = createStylizedMaterial(0x7c5538, { map: getWoodTexture(), roughness: 0.9 });
-const trunkRingMat = createStylizedMaterial(0x634028, { map: getWoodTexture(), roughness: 0.92 });
-const frondMat = createStylizedMaterial(0x3d7a3c, { side: THREE.DoubleSide, roughness: 0.72 });
-const frondDarkMat = createStylizedMaterial(0x2c5e31, { side: THREE.DoubleSide, roughness: 0.76 });
+const barkTex = getBarkTexture();
+const trunkMat = createStylizedMaterial(0xa87f5c, {
+  map: barkTex, bumpMap: barkTex, bumpScale: 0.6, roughness: 0.92,
+});
+const trunkRingMat = createStylizedMaterial(0x8a684a, {
+  map: barkTex, bumpMap: barkTex, bumpScale: 0.6, roughness: 0.94,
+});
+const leafTex = getLeafTexture();
+const frondMat = createStylizedMaterial(0x9fd08a, {
+  map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.72,
+});
+const frondDarkMat = createStylizedMaterial(0x6fae62, {
+  map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.76,
+});
 const coconutMat = createStylizedMaterial(0x52311b, { roughness: 0.85 });
 
 function buildPalmTree(p: PalmTreeProp): { tree: THREE.Group; crown: THREE.Group } {
@@ -453,15 +488,21 @@ function buildShipwreck(placement: ShipwreckPlacement): {
 
 const rockTex = getRockTexture();
 const rockMats = [
-  createStylizedMaterial(0x5c6368, { map: rockTex, flatShading: true, roughness: 0.9 }),
-  createStylizedMaterial(0x4c545b, { map: rockTex, flatShading: true, roughness: 0.92 }),
-  createStylizedMaterial(0x736b60, { map: rockTex, flatShading: true, roughness: 0.88 }),
+  createStylizedMaterial(0x9aa0a4, { map: rockTex, bumpMap: rockTex, bumpScale: 0.9, flatShading: true, roughness: 0.92 }),
+  createStylizedMaterial(0x848c94, { map: rockTex, bumpMap: rockTex, bumpScale: 0.9, flatShading: true, roughness: 0.94 }),
+  createStylizedMaterial(0xb0a48e, { map: rockTex, bumpMap: rockTex, bumpScale: 0.9, flatShading: true, roughness: 0.9 }),
 ];
 const mossMat = createStylizedMaterial(0x4c6b3a, { flatShading: true, roughness: 0.9 });
 
-const bushLeafLight = createStylizedMaterial(0x477d3d, { side: THREE.DoubleSide, roughness: 0.78 });
-const bushLeafMid = createStylizedMaterial(0x326433, { side: THREE.DoubleSide, roughness: 0.82 });
-const bushLeafDark = createStylizedMaterial(0x234c29, { side: THREE.DoubleSide, roughness: 0.85 });
+const bushLeafLight = createStylizedMaterial(0xa8d492, {
+  map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.78,
+});
+const bushLeafMid = createStylizedMaterial(0x7fb56e, {
+  map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82,
+});
+const bushLeafDark = createStylizedMaterial(0x55854c, {
+  map: leafTex, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.85,
+});
 const berryMat = createStylizedMaterial(0xc94234, { roughness: 0.55 });
 
 let cachedFernLeafGeo: THREE.BufferGeometry | null = null;
@@ -669,7 +710,9 @@ const bottleMat = new THREE.MeshStandardMaterial({
   roughness: 0.18,
   metalness: 0.1,
 });
-const grassMat = createStylizedMaterial(0x467038, { side: THREE.DoubleSide, roughness: 0.85 });
+const grassMat = createStylizedMaterial(0xb9d69a, {
+  map: getGrassTexture(), side: THREE.DoubleSide, roughness: 0.85,
+});
 
 function buildBeachProp(p: BeachProp): THREE.Group {
   const g = new THREE.Group();
@@ -787,11 +830,11 @@ function buildBeachProp(p: BeachProp): THREE.Group {
     }
 
     case 'grassTuft': {
-      const bladeGeo = new THREE.ConeGeometry(0.12, 0.9, 4);
-      bladeGeo.translate(0, 0.45, 0);
-      for (let i = 0; i < 5; i++) {
+      const bladeGeo = new THREE.ConeGeometry(0.1, 0.95, 4);
+      bladeGeo.translate(0, 0.47, 0);
+      for (let i = 0; i < 9; i++) {
         const b = new THREE.Mesh(bladeGeo, grassMat);
-        const a = (i / 5) * Math.PI * 2;
+        const a = (i / 9) * Math.PI * 2;
         b.rotation.y = a;
         b.rotation.z = 0.22 + (i % 2) * 0.18;
         b.position.set(Math.cos(a) * 0.12, 0, Math.sin(a) * 0.12);

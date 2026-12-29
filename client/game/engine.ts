@@ -46,7 +46,7 @@ export interface EngineCallbacks {
   onFeedEvent: (text: string, highlight: 'player' | 'npc' | 'info') => void;
   onBigBanner: (title: string, subtitle: string, kind: 'victory' | 'danger' | 'stealth') => void;
   onRecoilKick: () => void;
-  onHitmarker: (isPlayer: boolean) => void;
+  onHitmarker: (isPlayer: boolean, headshot?: boolean) => void;
   onDamageFlash: () => void;
   onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
   onToggleHelp: () => void;
@@ -884,18 +884,30 @@ export class BattleCrabsEngine {
       }
 
       case 'hit': {
-        this.particles.spawnHitSparks(ev.x, ev.y, ev.z, ev.weapon);
+        this.particles.spawnHitSparks(
+          ev.x, ev.y, ev.z, ev.weapon, ev.dirX ?? 0, ev.dirY ?? 0.3, ev.dirZ ?? 0, ev.zone
+        );
         const victimCrab = this.crabs.get(ev.victimId);
         victimCrab?.triggerHitFlinch();
 
         if (ev.attackerId === this.playerId) {
-          this.sound.playHitmarker();
-          this.callbacks.onHitmarker(ev.victimIsPlayer);
+          if (ev.headshot) this.sound.playHeadshot();
+          else this.sound.playHitmarker();
+          this.callbacks.onHitmarker(ev.victimIsPlayer, ev.headshot);
+          if (ev.headshot) {
+            this.callbacks.onBigBanner('HEADSHOT!', 'Clean shot through the eyestalks!', 'victory');
+          }
         }
         if (ev.victimId === this.playerId) {
           this.sound.playDamageTaken();
           this.callbacks.onDamageFlash();
-          this.camShake = Math.min(0.6, this.camShake + 0.36);
+          this.camShake = Math.min(0.7, this.camShake + (ev.headshot ? 0.55 : 0.4));
+          // Knockback shove away from the shooter.
+          if (ev.dirX !== undefined && ev.dirZ !== undefined) {
+            const shove = ev.weapon === 'shotgun' ? 5.2 : 3.4;
+            this.knockVx += ev.dirX * shove;
+            this.knockVz += ev.dirZ * shove;
+          }
         }
         break;
       }
@@ -920,7 +932,7 @@ export class BattleCrabsEngine {
         } else if (ev.targetId === this.playerId) {
           this.callbacks.onBigBanner(
             'SEAGULL LOCKED ON!',
-            'Press [Q] within 3s to burrow under the sand!',
+            'Press [Q] within 3s to burrow — wounded crabs die, full HP drops to 10!',
             'danger'
           );
         }
@@ -943,8 +955,9 @@ export class BattleCrabsEngine {
         const isSelfVictim = ev.victimId === this.playerId;
         this.sound.playKill(ev.victimIsPlayer, isSelfKiller);
         if (isSelfKiller) {
-          this.sound.playHitmarker();
-          this.callbacks.onHitmarker(ev.victimIsPlayer);
+          if (ev.headshot) this.sound.playHeadshot();
+          else this.sound.playHitmarker();
+          this.callbacks.onHitmarker(ev.victimIsPlayer, ev.headshot);
           this.camShake = Math.min(0.5, this.camShake + (ev.victimIsPlayer ? 0.25 : 0.12));
         }
 
@@ -958,14 +971,14 @@ export class BattleCrabsEngine {
             : 'diving seagull';
         if (ev.victimIsPlayer) {
           this.callbacks.onFeedEvent(
-            `${ev.killerName} wasted ${ev.victimName ?? 'a player'} (${weaponWord})${
+            `${ev.killerName} wasted ${ev.victimName ?? 'a player'} (${weaponWord}${ev.headshot ? ' HEADSHOT' : ''})${
               ev.weapon === 'seagull' ? '' : ' +5'
             }`,
             'player'
           );
           if (isSelfKiller) {
             this.callbacks.onBigBanner(
-              'REAL PLAYER ELIMINATED!',
+              ev.headshot ? 'HEADSHOT ELIMINATION!' : 'REAL PLAYER ELIMINATED!',
               `${ev.victimName ?? 'Rival Crab'} down! Hold [E] to hide your pistol!`,
               'victory'
             );
@@ -974,7 +987,7 @@ export class BattleCrabsEngine {
             this.holdingBuryKey = false;
             this.killedByBanner = `Eliminated by ${ev.killerName} (${weaponWord})`;
             this.killedByName = ev.killerName;
-            this.killedByWeapon = weaponWord;
+            this.killedByWeapon = ev.headshot ? `${weaponWord} · headshot` : weaponWord;
             this.callbacks.onBigBanner(
               'SHELL SHATTERED!',
               `Taken out by ${ev.killerName}`,
@@ -982,7 +995,15 @@ export class BattleCrabsEngine {
             );
           }
         } else if (isSelfKiller) {
-          this.callbacks.onFeedEvent(`Destroyed an innocent beach crab (+1)`, 'npc');
+          this.callbacks.onFeedEvent(
+            ev.headshot
+              ? 'HEADSHOT! Destroyed an innocent beach crab (+1)'
+              : 'Destroyed an innocent beach crab (+1)',
+            'npc'
+          );
+          if (ev.headshot) {
+            this.callbacks.onBigBanner('HEADSHOT!', 'One shot, one crab. Bury the evidence!', 'victory');
+          }
         }
         break;
       }
@@ -1120,13 +1141,15 @@ export class BattleCrabsEngine {
       localState = 'idle';
     } else if (isRolling) {
       localState = 'roll';
-      this.px += this.rollDirX * GAME_CONSTANTS.ROLL_SPEED * dt;
-      this.pz += this.rollDirZ * GAME_CONSTANTS.ROLL_SPEED * dt;
+      const rollDepth = Math.max(0, -getTerrainHeight(this.px, this.pz));
+      const rollSpeed = GAME_CONSTANTS.ROLL_SPEED * Math.max(0.6, 1 - rollDepth * 0.45);
+      this.px += this.rollDirX * rollSpeed * dt;
+      this.pz += this.rollDirZ * rollSpeed * dt;
     } else if (move.len > 0.01) {
       localState = this.crouchCover ? 'cover' : 'walk';
       const blendWalk =
         this.keys.has('AltLeft') || this.keys.has('AltRight') || this.keys.has('ControlLeft');
-      const speed = this.crouchCover
+      const baseSpeed = this.crouchCover
         ? GAME_CONSTANTS.BLEND_WALK_SPEED * 0.92
         : canAim
         ? GAME_CONSTANTS.WALK_SPEED * 0.65
@@ -1135,6 +1158,11 @@ export class BattleCrabsEngine {
         : blendWalk
         ? GAME_CONSTANTS.BLEND_WALK_SPEED
         : GAME_CONSTANTS.WALK_SPEED;
+      // Wading physics: water drag grows with depth (terrain below y=0),
+      // down to 45% speed at MAX_WADE_DEPTH. Sprinting in surf is a slog.
+      const depth = Math.max(0, -getTerrainHeight(this.px, this.pz));
+      const wadeFactor = Math.max(0.45, 1 - depth * 0.62);
+      const speed = baseSpeed * wadeFactor;
       this.px += move.x * speed * dt;
       this.pz += move.z * speed * dt;
 
@@ -1430,10 +1458,10 @@ export class BattleCrabsEngine {
       const gz = crab.root.position.z;
       // Distance LOD with hysteresis (far >42, near again <38) so crabs on
       // the boundary do not flicker detail parts on/off.
+      const dx = gx - camX;
+      const dz = gz - camZ;
+      const distSq = dx * dx + dz * dz;
       if (!isLocal) {
-        const dx = gx - camX;
-        const dz = gz - camZ;
-        const distSq = dx * dx + dz * dz;
         if (!crab.lodFar && distSq > 42 * 42) crab.setLodFar(true);
         else if (crab.lodFar && distSq < 38 * 38) crab.setLodFar(false);
       }
@@ -1451,8 +1479,28 @@ export class BattleCrabsEngine {
           this.particles.spawnSandPuff(gx, groundY, gz, 2, 0.7);
         } else if (crab.state === 'panic' && Math.random() < 0.45) {
           this.particles.spawnSandPuff(gx, groundY, gz, 1, 0.65);
-        } else if (groundY < 0.05 && (crab.state === 'walk' || crab.state === 'wade') && Math.random() < 0.25) {
-          this.particles.spawnWaterSplash(gx, 0.02, gz, 1);
+        } else if (groundY < 0.05 && (crab.state === 'walk' || crab.state === 'wade' || crab.state === 'panic')) {
+          // Wading: splashes + expanding ripples, denser the deeper it is.
+          if (Math.random() < 0.55) this.particles.spawnWaterSplash(gx, 0.02, gz, 2);
+          if (Math.random() < 0.4) this.particles.spawnWaterRipple(gx, gz);
+        }
+        // Bleeding: low-HP crabs drip and leave fading blood pools. Driven
+        // purely by snapshot HP, so every client sees the same trails.
+        // Distance-gated to keep decal counts bounded on a crowded beach.
+        if (
+          crab.hp > 0 &&
+          crab.hp < GAME_CONSTANTS.BLEED_HP_THRESHOLD &&
+          crab.state !== 'dead' &&
+          crab.state !== 'burrowed' &&
+          distSq < 55 * 55
+        ) {
+          const severity = 1 - crab.hp / GAME_CONSTANTS.BLEED_HP_THRESHOLD;
+          if (Math.random() < 0.35 + severity * 0.45) {
+            this.particles.spawnBloodDrip(gx, crab.root.position.y, gz);
+          }
+          if (groundY > -0.12 && Math.random() < 0.1 + severity * 0.16) {
+            this.particles.spawnBloodPool(gx, gz);
+          }
         }
       }
     }
