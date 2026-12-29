@@ -255,6 +255,10 @@ export const GAME_CONSTANTS = {
   PARROT_FLY_SPEED: 13,
   PARROT_SQUAWK_MIN_MS: 900,
   PARROT_SQUAWK_MAX_MS: 1400,
+
+  // Ambient island wildlife (sea turtles, sand snakes, iguanas). Killing
+  // them also stains karma (-1 karma popup, counts toward THE DEVIL).
+  WILDLIFE_RESPAWN_MS: 25000,
 } as const;
 
 export const DEVIL_SCREAMS = [

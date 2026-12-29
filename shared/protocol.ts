@@ -65,6 +65,31 @@ export type RosterWire = [string, string];
 // [id, x, y, z, rotY, stateIdx(0=perched,1=flying,2=mobbing), targetId, squawking(0|1), colorIdx]
 export type ParrotWire = [string, number, number, number, number, number, string, number, number];
 
+// ---- Island wildlife (ambient turtles, snakes, iguanas; killing them costs karma) ----
+export type AnimalKind = 'turtle' | 'snake' | 'iguana';
+export type AnimalState = 'idle' | 'walk' | 'hide' | 'flee';
+export const ANIMAL_KIND_ORDER: AnimalKind[] = ['turtle', 'snake', 'iguana'];
+export const ANIMAL_STATE_ORDER: AnimalState[] = ['idle', 'walk', 'hide', 'flee'];
+export const ANIMAL_NAMES: Record<AnimalKind, string> = {
+  turtle: 'sea turtle',
+  snake: 'sand snake',
+  iguana: 'iguana',
+};
+// [id, kindIdx, x, y, z, rotY, stateIdx, hp, maxHp]
+export type AnimalWire = [string, number, number, number, number, number, number, number, number];
+
+export interface AnimalSnapshot {
+  id: string;
+  kind: AnimalKind;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  state: AnimalState;
+  hp: number;
+  maxHp: number;
+}
+
 export interface RoundState {
   phase: 'playing' | 'intermission';
   roundNumber: number;
@@ -127,6 +152,13 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     state: pr[5] === 2 ? 'mobbing' : pr[5] === 1 ? 'flying' : 'perched',
     targetId: pr[6], squawking: pr[7] === 1, colorIdx: pr[8] ?? 0,
   }));
+  const animals: AnimalSnapshot[] = ((raw.animals ?? []) as AnimalWire[]).map((a) => ({
+    id: a[0],
+    kind: ANIMAL_KIND_ORDER[a[1]] ?? 'turtle',
+    x: a[2], y: a[3], z: a[4], rotY: a[5],
+    state: ANIMAL_STATE_ORDER[a[6]] ?? 'idle',
+    hp: a[7], maxHp: a[8],
+  }));
   const roster: RosterEntry[] | undefined = raw.roster
     ? (raw.roster as RosterWire[]).map((r) => ({ id: r[0], name: r[1] }))
     : undefined;
@@ -134,6 +166,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     type: 'snapshot',
     serverTime: raw.serverTime,
     crabs,
+    animals,
     seagulls,
     ammoBoxes,
     cigarettePacks,
@@ -552,6 +585,20 @@ export interface DevilTransformEvent {
   z: number;
 }
 
+/** A player killed an ambient island animal (turtle/snake/iguana). */
+export interface AnimalKillEvent {
+  type: 'animal_kill';
+  animalId: string;
+  kind: AnimalKind;
+  killerId: string;
+  killerName: string;
+  x: number;
+  y: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+}
+
 /** A parrot squawking at a gun-exposed player (or idle perch chatter). */
 export interface ParrotSquawkEvent {
   type: 'parrot_squawk';
@@ -563,6 +610,7 @@ export interface ParrotSquawkEvent {
 }
 
 export type GameEffectEvent =
+  | AnimalKillEvent
   | ShotEvent
   | SlashEvent
   | HitEvent
@@ -608,6 +656,7 @@ export type ServerMessage =
       type: 'snapshot';
       serverTime: number;
       crabs: CrabSnapshot[];
+      animals: AnimalSnapshot[];
       seagulls: PredatorSeagullSnapshot[];
       ammoBoxes: AmmoBoxSnapshot[];
       cigarettePacks: CigarettePackSnapshot[];
