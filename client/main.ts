@@ -49,9 +49,7 @@ const exposedWarning = document.getElementById('exposed-warning')!;
 const roundTimer = document.getElementById('round-timer')!;
 const mutatorPill = document.getElementById('mutator-pill')!;
 const wantedStarsEl = document.getElementById('wanted-stars')!;
-const devilBadgeEl = document.getElementById('devil-badge')!;
-const karmaPillEl = document.getElementById('karma-pill')!;
-const karmaTextEl = document.getElementById('karma-text')!;
+const karmaPill = document.getElementById('karma-pill')!;
 const smokeCountEl = document.getElementById('smoke-count')!;
 const coconutCountEl = document.getElementById('coconut-count')!;
 const streakChip = document.getElementById('streak-chip')!;
@@ -361,13 +359,13 @@ function renderHud(data: HudUpdateData): void {
   if (self.wantedStars > 0) {
     wantedStarsEl.textContent = '★'.repeat(self.wantedStars) + '☆'.repeat(5 - self.wantedStars) + ' WANTED';
   }
-  devilBadgeEl.classList.toggle('hidden', !self.isDevil);
-  karmaPillEl.classList.toggle('hidden', self.karma >= 10 && !self.isDevil);
-  karmaPillEl.classList.toggle('devil-karma', self.isDevil);
+  // Karma: 1 innocent kill warns, 2 transforms you into THE DEVIL.
+  karmaPill.classList.toggle('hidden', !self.isDevil && self.karma <= 0);
+  karmaPill.classList.toggle('devil', self.isDevil);
   if (self.isDevil) {
-    karmaTextEl.textContent = `😈 Devil (${self.karma}/10)`;
-  } else if (self.karma < 10) {
-    karmaTextEl.textContent = `🐢 Karma ${self.karma}/10`;
+    karmaPill.textContent = '😈 THE DEVIL · BOUNTY ON YOUR SHELL';
+  } else if (self.karma > 0) {
+    karmaPill.textContent = `😈 KARMA ${self.karma}/2 · ONE MORE INNOCENT = THE DEVIL`;
   }
   smokeCountEl.textContent = `💨 [G] ×${data.mutatorName.includes('SMOKE') ? '∞' : self.smokeBombs}`;
   smokeCountEl.classList.toggle('empty', self.smokeBombs <= 0 && !data.mutatorName.includes('SMOKE'));

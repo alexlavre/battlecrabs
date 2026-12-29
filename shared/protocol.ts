@@ -34,7 +34,7 @@ export type HitZone = 'head' | 'body' | 'limb';
 // CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, flags, chatText?]
 // flags: bit0 cigarette-buffed, bit1 King Crab, bit2 golden crab,
 // bits3-5 wanted stars (0-5), bits6-8 shell color idx, bits9-11 hat idx,
-// bit12 devil crab (karma below threshold: hunted, glows red).
+// bit12 THE DEVIL (karma transformation).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
@@ -61,31 +61,8 @@ export type ProjectileWire = [string, number, number, number, number];
 export type SmokeCloudWire = [string, number, number, number, number, number];
 // [id, name] — player roster, sent only when it changes (nameplates)
 export type RosterWire = [string, string];
-
-// ---- Island wildlife (ambient NPC animals; killing them costs karma) ----
-export type AnimalKind = 'turtle' | 'snake' | 'iguana';
-export type AnimalState = 'idle' | 'walk' | 'hide' | 'flee';
-export const ANIMAL_KIND_ORDER: AnimalKind[] = ['turtle', 'snake', 'iguana'];
-export const ANIMAL_STATE_ORDER: AnimalState[] = ['idle', 'walk', 'hide', 'flee'];
-export const ANIMAL_NAMES: Record<AnimalKind, string> = {
-  turtle: 'sea turtle',
-  snake: 'sand snake',
-  iguana: 'iguana',
-};
-// [id, kindIdx, x, y, z, rotY, stateIdx, hp, maxHp]
-export type AnimalWire = [string, number, number, number, number, number, number, number, number];
-
-export interface AnimalSnapshot {
-  id: string;
-  kind: AnimalKind;
-  x: number;
-  y: number;
-  z: number;
-  rotY: number;
-  state: AnimalState;
-  hp: number;
-  maxHp: number;
-}
+// [id, x, y, z, rotY, stateIdx(0=perched,1=flying,2=mobbing), targetId, squawking(0|1), colorIdx]
+export type ParrotWire = [string, number, number, number, number, number, string, number, number];
 
 export interface RoundState {
   phase: 'playing' | 'intermission';
@@ -116,15 +93,8 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     wantedStars: ((c[10] ?? 0) >> 3) & 7,
     shellIdx: ((c[10] ?? 0) >> 6) & 7,
     hatIdx: ((c[10] ?? 0) >> 9) & 7,
-    isDevil: (((c[10] ?? 0) >> 12) & 1) === 1,
+    isDevil: ((c[10] ?? 0) & 4096) === 4096,
     chatText: c[11],
-  }));
-  const animals: AnimalSnapshot[] = ((raw.animals ?? []) as AnimalWire[]).map((a) => ({
-    id: a[0],
-    kind: ANIMAL_KIND_ORDER[a[1]] ?? 'turtle',
-    x: a[2], y: a[3], z: a[4], rotY: a[5],
-    state: ANIMAL_STATE_ORDER[a[6]] ?? 'idle',
-    hp: a[7], maxHp: a[8],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
     id: g[0], x: g[1], y: g[2], z: g[3], rotY: g[4], pitch: g[5],
@@ -150,6 +120,11 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
   const smokeClouds: SmokeCloudSnapshot[] = ((raw.smokeClouds ?? []) as SmokeCloudWire[]).map(
     (cl) => ({ id: cl[0], x: cl[1], y: cl[2], z: cl[3], radius: cl[4], remainingRatio: cl[5] })
   );
+  const parrots: ParrotSnapshot[] = ((raw.parrots ?? []) as ParrotWire[]).map((pr) => ({
+    id: pr[0], x: pr[1], y: pr[2], z: pr[3], rotY: pr[4],
+    state: pr[5] === 2 ? 'mobbing' : pr[5] === 1 ? 'flying' : 'perched',
+    targetId: pr[6], squawking: pr[7] === 1, colorIdx: pr[8] ?? 0,
+  }));
   const roster: RosterEntry[] | undefined = raw.roster
     ? (raw.roster as RosterWire[]).map((r) => ({ id: r[0], name: r[1] }))
     : undefined;
@@ -157,7 +132,6 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     type: 'snapshot',
     serverTime: raw.serverTime,
     crabs,
-    animals,
     seagulls,
     ammoBoxes,
     cigarettePacks,
@@ -165,6 +139,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     coconutPickup: raw.coconutPickup ?? null,
     projectiles,
     smokeClouds,
+    parrots,
     round: raw.round,
     roster: roster as RosterEntry[],
     self: raw.self,
@@ -195,6 +170,7 @@ export interface CrabSnapshot {
   wantedStars: number;
   shellIdx: number;
   hatIdx: number;
+  /** Karma transformation: killed 2 innocent NPCs, now THE DEVIL. */
   isDevil: boolean;
   chatText?: string;
 }
@@ -255,6 +231,18 @@ export interface SmokeCloudSnapshot {
   remainingRatio: number;
 }
 
+export interface ParrotSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  state: 'perched' | 'flying' | 'mobbing';
+  targetId: string;
+  squawking: boolean;
+  colorIdx: number;
+}
+
 export interface RosterEntry {
   id: string;
   name: string;
@@ -296,6 +284,7 @@ export interface SelfPlayerState {
   wantedStars: number;
   streak: number;
   isKing: boolean;
+  /** Innocent NPC kills this life; at KARMA_DEVIL_THRESHOLD you transform. */
   karma: number;
   isDevil: boolean;
 }
@@ -359,6 +348,8 @@ export interface KillEvent {
   streak?: number;
   /** Victim was the golden crab. */
   golden?: boolean;
+  /** Victim was THE DEVIL: points include the devil bounty. */
+  devilBounty?: boolean;
   /** Killing blow struck the head zone. */
   headshot?: boolean;
   x: number;
@@ -529,37 +520,27 @@ export interface KrakenStrikeEvent {
   knockPower: number;
 }
 
-/** A player killed an island animal (karma -1). */
-export interface AnimalKillEvent {
-  type: 'animal_kill';
-  animalId: string;
-  kind: AnimalKind;
-  killerId: string;
-  killerName: string;
-  karma: number;
+/** A player killed their 2nd innocent NPC and became THE DEVIL. */
+export interface DevilTransformEvent {
+  type: 'devil_transform';
+  crabId: string;
+  name: string;
   x: number;
   y: number;
   z: number;
-  dirX: number;
-  dirZ: number;
 }
 
-/** A crab turned into a Devil Crab (devil=true) or a devil was slain (devil=false). */
-export interface DevilEvent {
-  type: 'devil';
-  crabId: string;
-  name: string;
-  devil: boolean;
-  slayerId?: string;
-  slayerName?: string;
-  bounty?: number;
+/** A parrot squawking at a gun-exposed player (or idle perch chatter). */
+export interface ParrotSquawkEvent {
+  type: 'parrot_squawk';
+  parrotId: string;
+  targetId: string;
   x: number;
+  y: number;
   z: number;
 }
 
 export type GameEffectEvent =
-  | AnimalKillEvent
-  | DevilEvent
   | ShotEvent
   | SlashEvent
   | HitEvent
@@ -581,7 +562,9 @@ export type GameEffectEvent =
   | TauntEvent
   | KrakenBubblesEvent
   | KrakenWarnEvent
-  | KrakenStrikeEvent;
+  | KrakenStrikeEvent
+  | DevilTransformEvent
+  | ParrotSquawkEvent;
 
 export type ServerMessage =
   | {
@@ -602,7 +585,6 @@ export type ServerMessage =
       type: 'snapshot';
       serverTime: number;
       crabs: CrabSnapshot[];
-      animals: AnimalSnapshot[];
       seagulls: PredatorSeagullSnapshot[];
       ammoBoxes: AmmoBoxSnapshot[];
       cigarettePacks: CigarettePackSnapshot[];
@@ -610,6 +592,7 @@ export type ServerMessage =
       coconutPickup: ShotgunPickupSnapshot | null;
       projectiles: ProjectileSnapshot[];
       smokeClouds: SmokeCloudSnapshot[];
+      parrots: ParrotSnapshot[];
       round: RoundState;
       roster: RosterEntry[];
       self?: SelfPlayerState;

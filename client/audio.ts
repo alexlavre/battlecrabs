@@ -765,6 +765,54 @@ export class SoundManager {
     noise.start(now); noise.stop(now + 1.05);
   }
 
+  /** Parrot snitch squawk: harsh double screech, pitch wobbles per call. */
+  public playParrotSquawk(volume = 1): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.03, Math.min(0.32, volume * 0.3));
+    const base = 2100 + Math.random() * 700;
+    for (let i = 0; i < 2; i++) {
+      const t = now + i * 0.16;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(base, t);
+      osc.frequency.exponentialRampToValueAtTime(base * 0.55, t + 0.13);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2600;
+      bp.Q.value = 1.4;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(v, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      osc.connect(bp); bp.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.17);
+    }
+  }
+
+  /** Devil transformation sting: detuned low brass-ish growl. */
+  public playDevilSting(volume = 1): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.05, Math.min(0.5, volume * 0.45));
+    for (const freq of [98, 104, 147]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq * 1.6, now);
+      osc.frequency.exponentialRampToValueAtTime(freq, now + 0.55);
+      const lp = this.ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(900, now);
+      lp.frequency.exponentialRampToValueAtTime(240, now + 0.8);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(v / 3, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+      osc.connect(lp); lp.connect(g); g.connect(this.ctx.destination);
+      osc.start(now); osc.stop(now + 1.0);
+    }
+  }
+
   /** Tentacle slap: huge wet splash + deep thump. */
   public playKrakenSlap(volume = 1): void {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;

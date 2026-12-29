@@ -6,16 +6,6 @@ export const GAME_CONSTANTS = {
 
   NPC_COUNT: 135,
 
-  // Island wildlife & karma: killing turtles/snakes/iguanas costs 1 karma.
-  // Dropping below the threshold turns your crab into a hunted Devil Crab.
-  KARMA_START: 10,
-  KARMA_DEVIL_THRESHOLD: 5,
-  DEVIL_BOUNTY_POINTS: 5,
-  DEVIL_SLAYER_KARMA: 2,
-  DEVIL_SEAGULL_PREFERENCE: 0.85,
-  DEVIL_SEAGULL_CHANCE_BONUS: 0.25,
-  WILDLIFE_RESPAWN_MS: 25000,
-
   CRAB_MIN_SCALE: 0.78,
   CRAB_MAX_SCALE: 1.28,
   CRAB_BASE_RADIUS: 0.72,
@@ -229,7 +219,45 @@ export const GAME_CONSTANTS = {
 
   TAUNT_COOLDOWN_MS: 2500,
   TAUNT_RADIUS: 38,
+
+  // Karma -> THE DEVIL: killing this many innocent NPC crabs (golden
+  // crab and player kills do NOT count) transforms the killer into the
+  // devil until death: dark shell, horns, wings, embers, NPCs flee,
+  // seagulls prefer them, and whoever kills the devil earns the bounty.
+  // Karma + devil reset on death and on round start.
+  KARMA_DEVIL_THRESHOLD: 2,
+  DEVIL_BOUNTY_POINTS: 10, // bonus on top of the normal player-kill points
+  DEVIL_FLEE_RADIUS: 16, // NPCs panic-flee a devil inside this radius
+  DEVIL_WANTED_FLOOR: 3, // transforming raises wanted heat to at least this
+
+  // Parrot NPCs: perch on palms/rocks/shipwreck mast, fly between
+  // perches, and mob any player they SEE with a gun exposed (pistol or
+  // shotgun out; smoke breaks line of sight), orbiting and squawking
+  // until the gun is hidden/buried. Parrots are not hittable: shots
+  // pass through them (they are witnesses, not targets).
+  PARROT_COUNT: 6,
+  PARROT_DETECT_RADIUS: 14,
+  PARROT_ORBIT_RADIUS: 3.5,
+  PARROT_ORBIT_HEIGHT: 2.6, // above the mobbed player
+  PARROT_NOISE_RADIUS: 30, // squawks audible inside this
+  PARROT_FLY_SPEED: 13,
+  PARROT_SQUAWK_MIN_MS: 900,
+  PARROT_SQUAWK_MAX_MS: 1400,
 } as const;
+
+export const DEVIL_SCREAMS = [
+  'THE DEVIL!! RUN!!',
+  'IT KILLS THE INNOCENT!',
+  'HORNS! IT HAS HORNS!',
+  'SEAGULLS, TAKE THE DEVIL!',
+] as const;
+
+export const PARROT_SQUAWKS = [
+  'SQUAWK! GUN! GUN!',
+  'SQUAWK! HE HAS A GUN!',
+  'AWK! PISTOL! PISTOL!',
+  'SQUAWK! MURDERER!',
+] as const;
 
 // Daily mutators (server picks deterministically by UTC date; override with
 // server env MUTATOR=<id> or client URL ?mutator=<id> for testing — the URL

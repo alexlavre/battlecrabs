@@ -171,8 +171,7 @@ const confettiMats = [0xff5a5a, 0xffc93c, 0x4ce08a, 0x4aa8ff, 0xc77dff, 0xff8fab
 );
 const confettiGeo = new THREE.PlaneGeometry(0.16, 0.26);
 const sparkleMat = new THREE.MeshBasicMaterial({ color: 0xffd94a });
-const devilEmberMat = new THREE.MeshBasicMaterial({ color: 0xff3b14 });
-const devilCinderMat = new THREE.MeshBasicMaterial({ color: 0x260909 });
+const emberMat = new THREE.MeshBasicMaterial({ color: 0xff4a1e, transparent: true, opacity: 0.95 });
 const coconutChunkMat = createToonMaterial(0x6b4423);
 
 export class ParticleSystem {
@@ -785,54 +784,6 @@ export class ParticleSystem {
     this.spawnSandPuff(x, y, z, 7, 1.15);
   }
 
-  public spawnDevilEmber(x: number, y: number, z: number, count = 2): void {
-    for (let i = 0; i < count; i++) {
-      const isEmber = i % 2 === 0;
-      const mesh = this.obtainMesh(isEmber ? sparkGeo : puffGeo, isEmber ? devilEmberMat : devilCinderMat);
-      if (!mesh) return;
-      const a = Math.random() * Math.PI * 2;
-      const r = Math.random() * 0.65;
-      mesh.position.set(x + Math.cos(a) * r, y + 0.1 + Math.random() * 0.35, z + Math.sin(a) * r);
-      this.particles.push({
-        mesh,
-        vx: (Math.random() - 0.5) * 1.4,
-        vy: 1.6 + Math.random() * 2.4,
-        vz: (Math.random() - 0.5) * 1.4,
-        gravity: -0.6,
-        life: 0,
-        maxLife: 0.45 + Math.random() * 0.35,
-        startScale: isEmber ? 1.15 : 0.72,
-        endScale: 0.05,
-        spin: 8,
-      });
-    }
-  }
-
-  public spawnAnimalDeathBurst(x: number, y: number, z: number, dirX: number, dirZ: number): void {
-    for (let i = 0; i < 14; i++) {
-      const mat = i % 2 === 0 ? goreBrightMat : goreDarkMat;
-      const mesh = this.obtainMesh(dropGeo, mat);
-      if (!mesh) break;
-      mesh.position.set(x, y + 0.3, z);
-      const a = Math.atan2(dirZ, dirX) + (Math.random() - 0.5) * 2.2;
-      const spd = 2.4 + Math.random() * 5.2;
-      this.particles.push({
-        mesh,
-        vx: Math.cos(a) * spd,
-        vy: 2.2 + Math.random() * 4.2,
-        vz: Math.sin(a) * spd,
-        gravity: 19,
-        life: 0,
-        maxLife: 0.5 + Math.random() * 0.35,
-        startScale: 0.95,
-        endScale: 0.12,
-        spin: 12,
-        leaveSplatter: i % 3 === 0,
-      });
-    }
-    this.spawnSplatterDecal(x, z, 0.75);
-  }
-
 
   /** Dense smoke-bomb cloud: pooled soft sprites that grow, drift and fade. */
   public spawnSmokeCloud(x: number, y: number, z: number, radius: number, durationSec: number): void {
@@ -935,6 +886,25 @@ export class ParticleSystem {
         spin: 9,
       });
     }
+  }
+
+  /** Devil ember: orange-red mote rising off the transformed crab. */
+  public spawnEmber(x: number, y: number, z: number): void {
+    const mesh = this.obtainMesh(sparkGeo, emberMat);
+    if (!mesh) return;
+    mesh.position.set(x + (Math.random() - 0.5) * 0.9, y + 0.3 + Math.random() * 0.6, z + (Math.random() - 0.5) * 0.9);
+    this.particles.push({
+      mesh,
+      vx: (Math.random() - 0.5) * 0.7,
+      vy: 1.6 + Math.random() * 1.3,
+      vz: (Math.random() - 0.5) * 0.7,
+      gravity: -0.9,
+      life: 0,
+      maxLife: 0.85,
+      startScale: 1.1,
+      endScale: 0.05,
+      spin: 6,
+    });
   }
 
   /** Golden sparkle trail puff. */

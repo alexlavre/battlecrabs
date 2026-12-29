@@ -1,4 +1,4 @@
-import { CRAB_PANIC_LINES, GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
+import { CRAB_PANIC_LINES, DEVIL_SCREAMS, GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
 import { crabStateIndex } from '../shared/protocol.js';
 import type { CrabActionState, CrabWire } from '../shared/protocol.js';
 import {
@@ -245,7 +245,8 @@ export class NpcManager {
   public update(
     dt: number,
     now: number,
-    playerPositions: Array<{ x: number; z: number }> = []
+    playerPositions: Array<{ x: number; z: number }> = [],
+    devilPositions: Array<{ x: number; z: number }> = []
   ): void {
     const npcList = this.npcList;
 
@@ -315,6 +316,34 @@ export class NpcManager {
         npc.z = resolved.z;
         npc.y = getTerrainHeight(npc.x, npc.z);
         continue;
+      }
+
+      // THE DEVIL: innocent crabs panic-flee a transformed devil on
+      // sight (re-triggered while it stays in radius, so they keep
+      // running and screaming until it leaves or dies).
+      if (devilPositions.length > 0) {
+        for (const devil of devilPositions) {
+          const ddx = npc.x - devil.x;
+          const ddz = npc.z - devil.z;
+          if (ddx * ddx + ddz * ddz > GAME_CONSTANTS.DEVIL_FLEE_RADIUS ** 2) continue;
+          if (npc.talkPartnerId) {
+            const partner = this.npcs.get(npc.talkPartnerId);
+            if (partner && partner.talkPartnerId === npc.id) partner.talkPartnerId = null;
+            npc.talkPartnerId = null;
+          }
+          const away = Math.atan2(ddz, ddx) + randomRange(-0.45, 0.45);
+          npc.state = 'panic';
+          npc.panicUntil = now + GAME_CONSTANTS.PANIC_DURATION_MS;
+          npc.speed = GAME_CONSTANTS.NPC_PANIC_SPEED * randomRange(0.95, 1.25);
+          npc.targetX = npc.x + Math.cos(away) * randomRange(14, 24);
+          npc.targetZ = npc.z + Math.sin(away) * randomRange(14, 24);
+          npc.stateTimer = randomRange(0.5, 0.9);
+          if (Math.random() < 0.3) {
+            npc.chatText = DEVIL_SCREAMS[Math.floor(Math.random() * DEVIL_SCREAMS.length)];
+            npc.chatUntil = now + 2200;
+          }
+          break;
+        }
       }
 
       npc.stateTimer -= dt;
