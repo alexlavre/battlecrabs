@@ -694,11 +694,11 @@ export type ClientMessage =
       type: 'coconut_aim_start';
     }
   | {
-      // [H] released: throw along the previewed trajectory direction.
+      // [H] released: throw to the mouse-aimed ground target. Server
+      // clamps to the 4-34u ring and solves the previewed arc.
       type: 'coconut_release';
-      dirX: number;
-      dirY: number;
-      dirZ: number;
+      targetX: number;
+      targetZ: number;
     }
   | {
       type: 'taunt';

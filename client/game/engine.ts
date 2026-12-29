@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, concussionIntensity, simulateThrowTrajectory } from '../../shared/constants';
+import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, clampCoconutTarget, concussionIntensity, solveTargetedThrow } from '../../shared/constants';
 import { ANIMAL_NAMES } from '../../shared/protocol';
 import type {
   AmmoBoxSnapshot,
@@ -161,10 +161,13 @@ export class BattleCrabsEngine {
   private holdingBuryKey = false;
   private holdingLootKey = false;
   private holdingSmokeKey = false;
-  // Coconut hold-to-aim: [H] lights the fuse (3s cook, no cancel),
-  // trajectory preview follows the camera, release throws.
+  // Coconut hold-to-aim: [H] lights the fuse (3s cook, no cancel).
+  // MOUSE moves a ground target (forward = farther, sideways =
+  // sideways) independent of the camera; release throws to it.
   private coconutAiming = false;
   private coconutAimStartedAt = 0;
+  private coconutTargetX = 0;
+  private coconutTargetZ = 0;
   private nextCookTickAt = 0;
   private readonly trajectoryGroup = new THREE.Group();
   private readonly trajectoryDots: THREE.Mesh[] = [];
@@ -566,9 +569,9 @@ export class BattleCrabsEngine {
   }
 
   /**
-   * [H] pressed: light the coconut and aim. Fixed throw speed, the
-   * dotted trajectory follows the camera and the ring marks the exact
-   * landing spot (shared simulation with the server). The bomb cooks
+   * [H] pressed: light the coconut and aim. The mouse moves a ground
+   * target (camera stays), the dotted arc + ring show the exact landing
+   * spot (shared ballistic solver with the server). The bomb cooks
    * for 3s from now: release [H] to throw, or it explodes in hand.
    * No cancel. Movement slows to 45%; no sprint/roll/jump/shoot/bury.
    */
@@ -583,6 +586,9 @@ export class BattleCrabsEngine {
     this.coconutAiming = true;
     this.coconutAimStartedAt = performance.now();
     this.nextCookTickAt = 0;
+    // Target starts ahead of the crab (camera facing), mouse takes over.
+    this.coconutTargetX = this.px - Math.sin(this.camYaw) * GAME_CONSTANTS.COCONUT_TARGET_DEFAULT_RANGE;
+    this.coconutTargetZ = this.pz - Math.cos(this.camYaw) * GAME_CONSTANTS.COCONUT_TARGET_DEFAULT_RANGE;
     this.isAiming = false; // ADS off; the trajectory is the aim now
     this.crouchCover = false;
     this.network.send({ type: 'coconut_aim_start' });
@@ -590,17 +596,17 @@ export class BattleCrabsEngine {
     this.emitHud();
   }
 
-  /** [H] released: throw along the previewed trajectory. */
+  /** [H] released: throw to the mouse-aimed ground target. */
   private releaseCoconutAim(): void {
     if (!this.coconutAiming) return;
     this.coconutAiming = false;
     this.trajectoryGroup.visible = false;
-    const dir = this.cameraAimDirection();
-    this.pRotY = Math.atan2(dir.x, dir.z);
+    const clamped = clampCoconutTarget(this.px, this.pz, this.coconutTargetX, this.coconutTargetZ);
+    this.pRotY = Math.atan2(clamped.x - this.px, clamped.z - this.pz);
     this.sound.playThrowWhoosh();
     const localCrab = this.playerId ? this.crabs.get(this.playerId) : null;
     localCrab?.triggerSlash();
-    this.network.send({ type: 'coconut_release', dirX: dir.x, dirY: dir.y, dirZ: dir.z });
+    this.network.send({ type: 'coconut_release', targetX: clamped.x, targetZ: clamped.z });
     this.emitHud();
   }
 
@@ -623,11 +629,15 @@ export class BattleCrabsEngine {
       this.trajectoryGroup.visible = false;
       return;
     }
-    const dir = this.cameraAimDirection();
-    this.pRotY = Math.atan2(dir.x, dir.z);
-    const traj = simulateThrowTrajectory(
+    // Target is a world spot; keep it inside the allowed ring as the
+    // crab shuffles at 45% speed, and face the crab toward it.
+    const clamped = clampCoconutTarget(this.px, this.pz, this.coconutTargetX, this.coconutTargetZ);
+    this.coconutTargetX = clamped.x;
+    this.coconutTargetZ = clamped.z;
+    this.pRotY = Math.atan2(clamped.x - this.px, clamped.z - this.pz);
+    const traj = solveTargetedThrow(
       this.px, this.py, this.pz, this.playerScale,
-      dir.x, dir.y, dir.z,
+      clamped.x, clamped.z,
       getTerrainHeight
     );
     if (!traj) {
@@ -656,7 +666,7 @@ export class BattleCrabsEngine {
         getTerrainHeight(traj.landing.x, traj.landing.z) + 0.09,
         traj.landing.z
       );
-      const pulse = 1 + Math.sin(now / 90) * 0.1 + ratio * 0.25;
+      const pulse = 1.55 + Math.sin(now / 90) * 0.14 + ratio * 0.35;
       this.landingRing.scale.setScalar(pulse);
     }
     const center = this.trajectoryGroup.getObjectByName('landing-center');
@@ -766,6 +776,29 @@ export class BattleCrabsEngine {
 
   private onMouseMove = (e: MouseEvent): void => {
     if (!this.joined) return;
+    // Coconut aiming: mouse drives the ground TARGET, camera stays put.
+    // Mouse forward (up) pushes the target farther, sideways slides it.
+    if (this.coconutAiming) {
+      let dx = e.movementX;
+      let dy = e.movementY;
+      if (!this.pointerLocked && this.isDraggingCamera) {
+        dx = e.clientX - this.lastDragX;
+        dy = e.clientY - this.lastDragY;
+        this.lastDragX = e.clientX;
+        this.lastDragY = e.clientY;
+      }
+      const sens = GAME_CONSTANTS.COCONUT_TARGET_MOUSE_SENSITIVITY;
+      const fwdX = -Math.sin(this.camYaw);
+      const fwdZ = -Math.cos(this.camYaw);
+      const rightX = Math.cos(this.camYaw);
+      const rightZ = -Math.sin(this.camYaw);
+      this.coconutTargetX += (rightX * dx - fwdX * dy) * sens;
+      this.coconutTargetZ += (rightZ * dx - fwdZ * dy) * sens;
+      const clamped = clampCoconutTarget(this.px, this.pz, this.coconutTargetX, this.coconutTargetZ);
+      this.coconutTargetX = clamped.x;
+      this.coconutTargetZ = clamped.z;
+      return;
+    }
     // Fluid 3D look sensitivity (tighter when ADS zoomed with Right Click)
     const sensitivity = 0.0032 * (1 - this.aimFactor * 0.46);
 
@@ -1687,9 +1720,10 @@ export class BattleCrabsEngine {
       case 'explosion': {
         this.particles.spawnExplosion(ev.x, ev.y, ev.z, ev.radius);
         const d = distToPlayer(ev.x, ev.z);
-        this.sound.playExplosion(Math.max(0.08, 1 - d / 80));
-        if (d < ev.radius + 6) {
-          this.camShake = Math.min(0.9, this.camShake + 0.75 * (1 - d / (ev.radius + 6)));
+        this.sound.playExplosion(Math.max(0.1, 1 - d / 95));
+        if (d < ev.radius + 16) {
+          const shakePower = 1.25 * Math.pow(1 - d / (ev.radius + 16), 1.4);
+          this.camShake = Math.min(1.25, this.camShake + shakePower);
         }
         // Concussion for survivors near the blast (Battlefield-style):
         // dizziness + camera sway/roll + edge blur + ringing for 5s,
@@ -1727,7 +1761,7 @@ export class BattleCrabsEngine {
           this.sound.playTreasureChime();
           this.callbacks.onBigBanner(
             '🥥 COCONUT BOMB!',
-            'Hold [H] to aim — release to throw. It cooks for 3s: hold too long and it explodes in your claw!',
+            'Hold [H], mouse aims the target — release to throw. It cooks for 3s: hold too long and it explodes in your claw!',
             'victory'
           );
         }
@@ -2279,7 +2313,7 @@ export class BattleCrabsEngine {
     const rightZ = -Math.sin(effectiveYaw);
     const shoulderOffset = 1.05 * this.aimFactor;
 
-    const baseDist = this.crouchCover ? 7.0 : 8.2;
+    const baseDist = (this.crouchCover ? 7.0 : 8.2) + (this.coconutAiming ? 2.4 : 0); // pull back to see the target
     let dist = (baseDist - this.aimFactor * 3.3) * (1 - deathEase * 0.45);
     // When looking steep upward into the sky, pull camera slightly closer to keep sand clearance crisp
     if (effectivePitch < -0.15) {

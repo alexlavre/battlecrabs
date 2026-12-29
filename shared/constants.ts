@@ -155,8 +155,9 @@ export const GAME_CONSTANTS = {
   COCONUT_PICKUP_RANGE: 3.2,
   COCONUT_RESPAWN_MS: 45000,
   COCONUT_RAIN_RESPAWN_MS: 8000, // Coconut Rain mutator pickup respawn
-  // Hold [H] to aim: the trajectory preview follows the camera at fixed
-  // throw speed, release throws along it. The bomb cooks from the moment
+  // Hold [H] to aim: MOUSE moves a ground target (forward = farther,
+  // sideways = sideways) independent of the camera; release throws to
+  // that target. The bomb cooks from the moment
   // [H] is pressed: hold the full 3s and it explodes in your claw
   // (lethal core on the holder). There is no cancel. After a throw the
   // landed fuse is the cook time left over, clamped to
@@ -164,6 +165,10 @@ export const GAME_CONSTANTS = {
   // goes off almost as soon as it lands but always reaches the spot.
   COCONUT_COOK_MS: 3000,
   COCONUT_AIM_MOVE_MULTIPLIER: 0.45, // movement while holding [H] (no sprint/roll/jump)
+  COCONUT_TARGET_MIN_RANGE: 4, // mouse-aimed target clamp, units from crab
+  COCONUT_TARGET_MAX_RANGE: 34,
+  COCONUT_TARGET_DEFAULT_RANGE: 16, // target starts this far ahead
+  COCONUT_TARGET_MOUSE_SENSITIVITY: 0.045, // target units per mouse pixel
   COCONUT_FUSE_MS: 1600, // max fuse after landing (direct crab impact = instant)
   COCONUT_MIN_LANDED_FUSE_MS: 250,
   COCONUT_RADIUS: 7.5,
@@ -509,6 +514,92 @@ export function simulateThrowTrajectory(
     points.push({ x, y, z });
   }
   return { points, landing: { x, y, z }, flightMs: 12000 };
+}
+
+
+/** Clamp a coconut target to the allowed range ring around the crab. */
+export function clampCoconutTarget(
+  px: number, pz: number, tx: number, tz: number
+): { x: number; z: number } {
+  let dx = tx - px;
+  let dz = tz - pz;
+  let dist = Math.hypot(dx, dz);
+  if (dist < 0.001) { dx = 0; dz = -1; dist = 1; }
+  const clamped = Math.max(
+    GAME_CONSTANTS.COCONUT_TARGET_MIN_RANGE,
+    Math.min(GAME_CONSTANTS.COCONUT_TARGET_MAX_RANGE, dist)
+  );
+  return { x: px + (dx / dist) * clamped, z: pz + (dz / dist) * clamped };
+}
+
+export interface TargetedThrow {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  targetX: number; targetZ: number;
+  flightMs: number;
+  points: Array<{ x: number; y: number; z: number }>;
+  landing: { x: number; y: number; z: number };
+}
+
+/**
+ * Ballistic solver for the mouse-aimed coconut: launch velocity that
+ * lands on the ground target, solved against the server's exact
+ * semi-implicit Euler integration (vy is decremented BEFORE the move),
+ * so the preview ring is where the server puts the bomb. Flight time
+ * grows with distance, giving a readable lobbed arc. Client preview and
+ * server release both call this — one simulation, no drift.
+ */
+export function solveTargetedThrow(
+  px: number, py: number, pz: number, scale: number,
+  rawTx: number, rawTz: number,
+  terrainHeight: (x: number, z: number) => number
+): TargetedThrow | null {
+  if (!Number.isFinite(rawTx) || !Number.isFinite(rawTz)) return null;
+  const target = clampCoconutTarget(px, pz, rawTx, rawTz);
+  const dx = target.x - px;
+  const dz = target.z - pz;
+  const dist = Math.hypot(dx, dz);
+  const ux = dx / dist;
+  const uz = dz / dist;
+  const ox = px + ux * 0.8;
+  const oy = py + 1.1 * scale;
+  const oz = pz + uz * 0.8;
+  const ty = terrainHeight(target.x, target.z) + 0.28;
+  const dt = 1 / GAME_CONSTANTS.TICK_RATE;
+  const g = GAME_CONSTANTS.GRAVITY * 0.82;
+  const flightSec = Math.max(0.7, Math.min(1.8, 0.55 + dist * 0.037));
+  const steps = Math.max(4, Math.round(flightSec / dt));
+  const vx = (target.x - ox) / (steps * dt);
+  const vz = (target.z - oz) / (steps * dt);
+  // y_steps = oy + vy*dt*steps - g*dt^2*steps*(steps+1)/2  =>  solve vy
+  const vy = (ty - oy + (g * dt * dt * steps * (steps + 1)) / 2) / (steps * dt);
+  let x = ox, y = oy, z = oz, cvy = vy;
+  const points = [{ x, y, z }];
+  let landing = { x: target.x, y: ty, z: target.z };
+  let landedStep = steps;
+  for (let step = 1; step <= steps; step++) {
+    cvy -= g * dt;
+    x += vx * dt;
+    y += cvy * dt;
+    z += vz * dt;
+    const groundY = terrainHeight(x, z);
+    if (step < steps && y <= groundY + 0.28) {
+      // Terrain rises into the arc: bomb lands early, honestly previewed.
+      y = groundY + 0.28;
+      points.push({ x, y, z });
+      landing = { x, y, z };
+      landedStep = step;
+      break;
+    }
+    if (step === steps) y = ty;
+    points.push({ x, y, z });
+  }
+  return {
+    x: ox, y: oy, z: oz, vx, vy, vz,
+    targetX: target.x, targetZ: target.z,
+    flightMs: landedStep * dt * 1000,
+    points, landing,
+  };
 }
 
 /**

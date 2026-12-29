@@ -385,7 +385,7 @@ function renderHud(data: HudUpdateData): void {
   cookBadge.classList.toggle('hidden', !cooking);
   if (cooking) {
     const secs = Math.max(0, data.coconutCookRemainingMs / 1000);
-    cookBadge.textContent = `🥥 COOKING · ${secs.toFixed(1)}s · RELEASE [H] TO THROW`;
+    cookBadge.textContent = `🥥 COOKING · ${secs.toFixed(1)}s · MOUSE AIMS · RELEASE [H] TO THROW`;
     cookBadge.classList.toggle('urgent', secs <= 1);
   }
   smokeCountEl.textContent = `💨 [G] ×${self.smokeBombs}`;
@@ -540,7 +540,7 @@ function renderHud(data: HudUpdateData): void {
     interactPrompt.className = 'interact-prompt shotgun-prompt';
     interactPrompt.innerHTML =
       self.coconuts >= 1
-        ? '🥥 Already carrying a coconut bomb · hold <b>[H]</b> to aim, release to throw'
+        ? '🥥 Already carrying a coconut bomb · hold <b>[H]</b>, mouse aims, release to throw'
         : '🥥 COCONUT BOMB · Press <b>[E]</b> to grab (hold [H] aims, 3s cook)';
   } else if (self.alive && !showProgress && data.nearCigPack) {
     interactPrompt.className = 'interact-prompt smoke-prompt';

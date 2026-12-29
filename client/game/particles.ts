@@ -27,6 +27,7 @@ interface GroundDecal {
   mesh: THREE.Mesh;
   life: number;
   maxLife: number;
+  baseOpacity?: number;
 }
 
 interface RagdollBody {
@@ -169,6 +170,7 @@ interface CloudSprite {
   driftX: number;
   driftZ: number;
   baseOpacity: number;
+  rise?: number; // upward drift u/s (explosion smoke column)
 }
 
 const confettiMats = [0xff5a5a, 0xffc93c, 0x4ce08a, 0x4aa8ff, 0xc77dff, 0xff8fab].map(
@@ -892,47 +894,165 @@ export class ParticleSystem {
     }
   }
 
-  /** Coconut bomb explosion: fireball, chunks, sand, shockwave ring, flash. */
+
+  /** Dark scorch mark where a coconut went off; fades over ~14s. */
+  private spawnScorchDecal(x: number, z: number, radius: number): void {
+    if (getTerrainHeight(x, z) < -0.12) return;
+    while (this.decals.length >= MAX_DECALS) {
+      const old = this.decals.shift();
+      if (old) this.group.remove(old.mesh);
+    }
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x1d1712, transparent: true, opacity: 0.72, depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(splatterGeo, mat);
+    mesh.position.set(x, getTerrainHeight(x, z) + 0.04, z);
+    mesh.rotation.y = Math.random() * Math.PI * 2;
+    mesh.scale.set(radius * 1.15, 1, radius * 0.95);
+    this.group.add(mesh);
+    this.decals.push({ mesh, life: 0, maxLife: 14, baseOpacity: 0.72 });
+  }
+
+  /**
+   * Lingering explosion aftermath: dark smoke column rising and
+   * drifting for several seconds + low sandy dust cloud. Soft sprites,
+   * shared cap with smoke-bomb clouds.
+   */
+  private spawnExplosionSmoke(x: number, y: number, z: number, radius: number): void {
+    const column = 26;
+    for (let i = 0; i < column; i++) {
+      if (this.cloudSprites.length >= 240) break;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * radius * 0.42;
+      const mat = new THREE.SpriteMaterial({
+        map: getSmokeSpriteTexture(),
+        color: i % 3 === 0 ? 0x6b5a48 : 0x3f3833,
+        transparent: true, opacity: 0, depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(x + Math.cos(a) * r, y + 0.5 + Math.random() * 2.2, z + Math.sin(a) * r);
+      const baseScale = 3.4 + Math.random() * 3.8;
+      sprite.scale.setScalar(baseScale * 0.4);
+      sprite.renderOrder = 7;
+      this.group.add(sprite);
+      this.cloudSprites.push({
+        sprite,
+        life: -Math.random() * 0.9,
+        maxLife: 3.6 + Math.random() * 2.2,
+        baseScale,
+        driftX: 0.55 + (Math.random() - 0.5) * 0.5,
+        driftZ: (Math.random() - 0.5) * 0.5,
+        baseOpacity: 0.34 + Math.random() * 0.2,
+        rise: 1.15 + Math.random() * 0.7,
+      });
+    }
+    const dust = 16;
+    for (let i = 0; i < dust; i++) {
+      if (this.cloudSprites.length >= 240) break;
+      const a = Math.random() * Math.PI * 2;
+      const r = radius * (0.35 + Math.random() * 0.75);
+      const mat = new THREE.SpriteMaterial({
+        map: getSmokeSpriteTexture(),
+        color: 0xc9a86a,
+        transparent: true, opacity: 0, depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.position.set(x + Math.cos(a) * r, getTerrainHeight(x, z) + 0.7 + Math.random() * 1.1, z + Math.sin(a) * r);
+      const baseScale = 4.2 + Math.random() * 4.2;
+      sprite.scale.setScalar(baseScale * 0.4);
+      sprite.renderOrder = 6;
+      this.group.add(sprite);
+      this.cloudSprites.push({
+        sprite,
+        life: -Math.random() * 0.35,
+        maxLife: 2.2 + Math.random() * 1.3,
+        baseScale,
+        driftX: Math.cos(a) * (0.9 + Math.random()),
+        driftZ: Math.sin(a) * (0.9 + Math.random()),
+        baseOpacity: 0.22 + Math.random() * 0.14,
+        rise: 0.35,
+      });
+    }
+  }
+
+  /** Coconut bomb explosion: big fireball, debris, smoke column, dust, scorch, shockwaves, flash. */
   public spawnExplosion(x: number, y: number, z: number, radius: number): void {
-    this.spawnFlash(0xff8c3a, 26, radius * 4, x, y + 1.2, z, 0.32);
+    // Stronger pooled flash (no new lights: pool is permanent).
+    this.spawnFlash(0xff8c3a, 68, radius * 6.5, x, y + 1.6, z, 0.5);
+    this.spawnFlash(0xffd76b, 34, radius * 3.5, x, y + 0.8, z, 0.22);
 
-    // Shockwave ring racing across the sand.
-    const ring = new THREE.Mesh(
-      rippleGeo,
-      new THREE.MeshBasicMaterial({
-        color: 0xffe9c4, transparent: true, opacity: 0.85,
-        depthWrite: false, side: THREE.DoubleSide,
-      })
-    );
-    ring.position.set(x, getTerrainHeight(x, z) + 0.12, z);
-    ring.scale.setScalar(0.6);
-    this.group.add(ring);
-    this.shockwaves.push({ mesh: ring, life: 0, maxLife: 0.55, maxScale: radius * 2.1 });
+    // Two shockwave rings racing across the sand, second one delayed.
+    for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
+      const ring = new THREE.Mesh(
+        rippleGeo,
+        new THREE.MeshBasicMaterial({
+          color: ringIdx === 0 ? 0xffe9c4 : 0xd8c39a, transparent: true, opacity: 0.9,
+          depthWrite: false, side: THREE.DoubleSide,
+        })
+      );
+      ring.position.set(x, getTerrainHeight(x, z) + 0.12 + ringIdx * 0.05, z);
+      ring.scale.setScalar(0.6);
+      ring.visible = ringIdx === 0;
+      this.group.add(ring);
+      this.shockwaves.push({
+        mesh: ring,
+        life: ringIdx === 0 ? 0 : -0.16,
+        maxLife: ringIdx === 0 ? 0.75 : 0.95,
+        maxScale: radius * (ringIdx === 0 ? 3.1 : 2.3),
+      });
+    }
 
-    for (let i = 0; i < 46; i++) {
-      const kind = i % 5;
+    // Fireball core: big hot puffs that bloom outward and die fast.
+    for (let i = 0; i < 20; i++) {
+      const mesh = this.obtainMesh(puffGeo, i % 3 === 0 ? flashMat : sparkMat);
+      if (!mesh) break;
+      const a = Math.random() * Math.PI * 2;
+      const spd = 1.5 + Math.random() * 5;
+      mesh.position.set(x + Math.cos(a) * 0.5, y + 0.5 + Math.random() * 0.9, z + Math.sin(a) * 0.5);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 3.5 + Math.random() * 5,
+        vz: Math.sin(a) * spd,
+        gravity: -2.2, // fireball rises as it blooms
+        life: 0,
+        maxLife: 0.38 + Math.random() * 0.3,
+        startScale: 2.1 + Math.random() * 1.4,
+        endScale: 6.2 + Math.random() * 2.4,
+        spin: 5,
+      });
+    }
+
+    // Debris: coconut shell chunks, sand clods, sparks, dark smoke.
+    for (let i = 0; i < 74; i++) {
+      const kind = i % 6;
       const mesh = this.obtainMesh(
-        kind === 0 ? shardGeo : kind === 1 ? puffGeo : sparkGeo,
-        kind === 0 ? coconutChunkMat : kind === 1 ? darkSmokeMat : i % 2 === 0 ? flashMat : sparkMat
+        kind === 0 ? shardGeo : kind <= 2 ? puffGeo : sparkGeo,
+        kind === 0 ? coconutChunkMat
+          : kind === 1 ? sandMat
+          : kind === 2 ? darkSmokeMat
+          : i % 2 === 0 ? flashMat : sparkMat
       );
       if (!mesh) break;
       const a = Math.random() * Math.PI * 2;
-      const spd = 3 + Math.random() * 11;
+      const spd = 4 + Math.random() * 15;
       mesh.position.set(x, y + 0.4, z);
       this.particles.push({
         mesh,
         vx: Math.cos(a) * spd,
-        vy: 4 + Math.random() * 10,
+        vy: 5 + Math.random() * 13,
         vz: Math.sin(a) * spd,
-        gravity: kind === 1 ? -1.2 : 19,
+        gravity: kind === 2 ? -1.2 : 19,
         life: 0,
-        maxLife: kind === 1 ? 1.3 : 0.55 + Math.random() * 0.5,
-        startScale: kind === 1 ? 1.6 : 1.3,
-        endScale: kind === 1 ? 4.2 : 0.08,
-        spin: 13,
+        maxLife: kind === 2 ? 1.8 : 0.65 + Math.random() * 0.7,
+        startScale: kind === 2 ? 2.0 : 1.5,
+        endScale: kind === 2 ? 5.2 : 0.08,
+        spin: 15,
       });
     }
-    this.spawnSandPuff(x, y, z, 14, 2.0);
+    this.spawnSandPuff(x, y, z, 24, 2.8);
+    this.spawnExplosionSmoke(x, y, z, radius);
+    this.spawnScorchDecal(x, z, radius * 0.62);
     this.spawnSplatterDecal(x, z, 1.6, 7);
   }
 
@@ -1160,7 +1280,7 @@ export class ParticleSystem {
       c.sprite.scale.setScalar(c.baseScale * grow);
       c.sprite.position.x += c.driftX * dt;
       c.sprite.position.z += c.driftZ * dt;
-      c.sprite.position.y += dt * 0.14;
+      c.sprite.position.y += dt * (c.rise ?? 0.14);
     }
 
     // 4d. Explosion shockwave rings.
@@ -1173,6 +1293,8 @@ export class ParticleSystem {
         this.shockwaves.splice(i, 1);
         continue;
       }
+      if (w.life < 0) { w.mesh.visible = false; continue; } // delayed ring
+      w.mesh.visible = true;
       const t = w.life / w.maxLife;
       w.mesh.scale.setScalar(0.6 + (w.maxScale - 0.6) * (1 - (1 - t) * (1 - t)));
       (w.mesh.material as THREE.MeshBasicMaterial).opacity = 0.85 * (1 - t);
@@ -1195,7 +1317,7 @@ export class ParticleSystem {
         if (d.mesh.material === sandMat) {
           d.mesh.scale.setScalar(fade);
         } else {
-          (d.mesh.material as THREE.MeshBasicMaterial).opacity = 0.78 * fade;
+          (d.mesh.material as THREE.MeshBasicMaterial).opacity = (d.baseOpacity ?? 0.78) * fade;
         }
       }
     }

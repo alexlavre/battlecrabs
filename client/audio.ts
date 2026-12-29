@@ -527,32 +527,60 @@ export class SoundManager {
     }
   }
 
-  /** Coconut bomb explosion: deep boom + crackle tail. */
+  /** Coconut bomb explosion: crack + deep boom + sub + rumble/crackle tail. */
   public playExplosion(volume = 1): void {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const v = Math.max(0.08, Math.min(1, volume));
+    // Initial crack: bright transient so the blast reads instantly.
+    const crack = this.ctx.createBufferSource();
+    crack.buffer = this.noiseBuffer;
+    const crackFilter = this.ctx.createBiquadFilter();
+    crackFilter.type = 'highpass';
+    crackFilter.frequency.value = 1400;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.55 * v, now);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    crack.connect(crackFilter); crackFilter.connect(cg); cg.connect(this.ctx.destination);
+    crack.start(now); crack.stop(now + 0.18);
+    // Main boom body.
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
+    noise.loop = true;
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(3200, now);
-    filter.frequency.exponentialRampToValueAtTime(90, now + 0.9);
+    filter.frequency.setValueAtTime(4200, now);
+    filter.frequency.exponentialRampToValueAtTime(70, now + 1.3);
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(0.95 * v, now);
-    ng.gain.exponentialRampToValueAtTime(0.12 * v, now + 0.35);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
+    ng.gain.setValueAtTime(1.15 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.16 * v, now + 0.45);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.9);
     noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
-    noise.start(now); noise.stop(now + 1.05);
+    noise.start(now); noise.stop(now + 1.95);
+    // Sub thump you feel more than hear.
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(120, now);
-    osc.frequency.exponentialRampToValueAtTime(24, now + 0.6);
-    og.gain.setValueAtTime(0.9 * v, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    osc.frequency.setValueAtTime(132, now);
+    osc.frequency.exponentialRampToValueAtTime(20, now + 0.9);
+    og.gain.setValueAtTime(1.05 * v, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
     osc.connect(og); og.connect(this.ctx.destination);
-    osc.start(now); osc.stop(now + 0.72);
+    osc.start(now); osc.stop(now + 1.02);
+    // Debris crackle tail: a few short filtered noise pops.
+    for (let i = 0; i < 5; i++) {
+      const t = now + 0.25 + i * 0.22 + Math.random() * 0.1;
+      const pop = this.ctx.createBufferSource();
+      pop.buffer = this.noiseBuffer;
+      const pf = this.ctx.createBiquadFilter();
+      pf.type = 'bandpass';
+      pf.frequency.value = 700 + Math.random() * 1600;
+      const pg = this.ctx.createGain();
+      pg.gain.setValueAtTime(0.1 * v * (1 - i / 6), t);
+      pg.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      pop.connect(pf); pf.connect(pg); pg.connect(this.ctx.destination);
+      pop.start(t); pop.stop(t + 0.1);
+    }
   }
 
   /**

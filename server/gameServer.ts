@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, coconutDamage, coconutLandedFuseMs, pickCrabLine, throwOriginVelocity } from '../shared/constants.js';
+import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, coconutDamage, coconutLandedFuseMs, pickCrabLine, solveTargetedThrow, throwOriginVelocity } from '../shared/constants.js';
 import type { MutatorId } from '../shared/constants.js';
 import { ANIMAL_NAMES, crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
@@ -881,7 +881,7 @@ export class GameServer {
 
       case 'coconut_release': {
         if (!player.joined || !player.alive) return;
-        this.releaseCoconut(player, msg.dirX, msg.dirY, msg.dirZ, now);
+        this.releaseCoconut(player, msg.targetX, msg.targetZ, now);
         break;
       }
 
@@ -1236,10 +1236,14 @@ export class GameServer {
     player.emoteType = null;
   }
 
-  /** [H] released: throw the cooking coconut along the aim direction. */
+  /**
+   * [H] released: throw the cooking coconut to the mouse-aimed ground
+   * target. The shared solver clamps the target to the 4-34u ring and
+   * produces the exact arc the client previewed.
+   */
   private releaseCoconut(
     player: PlayerEntity,
-    rawDx: number, rawDy: number, rawDz: number,
+    targetX: number, targetZ: number,
     now: number
   ): void {
     const cookStartedAt = player.coconutCookStartedAt;
@@ -1249,17 +1253,20 @@ export class GameServer {
       this.explodeCookedCoconutInHand(player, now);
       return;
     }
-    const start = throwOriginVelocity(player.x, player.y, player.z, player.scale, rawDx, rawDy, rawDz);
-    if (!start) return; // degenerate direction: still cooking, clock runs
+    const start = solveTargetedThrow(
+      player.x, player.y, player.z, player.scale, targetX, targetZ, getTerrainHeight
+    );
+    if (!start) return; // non-finite target: still cooking, clock runs
     player.coconutCookStartedAt = null;
     player.lastThrowAt = now;
     player.emoteType = null;
-    player.rotY = Math.atan2(rawDx, rawDz);
+    player.rotY = Math.atan2(start.targetX - player.x, start.targetZ - player.z);
     this.projectiles.push({
       id: 'pr_' + Math.random().toString(36).slice(2, 8),
       kind: 'coconut',
       ownerId: player.id,
-      ...start,
+      x: start.x, y: start.y, z: start.z,
+      vx: start.vx, vy: start.vy, vz: start.vz,
       landedAt: null,
       cookStartedAt,
       landedFuseMs: GAME_CONSTANTS.COCONUT_FUSE_MS, // refined on landing
