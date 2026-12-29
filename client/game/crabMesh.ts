@@ -148,6 +148,28 @@ export class CrabVisual {
   private chatSprite: THREE.Sprite | null = null;
   private currentChatText = '';
 
+  // Distance LOD (perf): a crab is ~34 visible meshes, so 136 crabs is
+  // ~4,600 draw calls + shadow casters. Beyond ~42 units the small parts
+  // (eyes, ridges, belly, pincers, legs) are sub-pixel anyway, so the engine
+  // hides them and update() skips leg/body animation. Shell, claw bulbs,
+  // weapon and ground shadow ALWAYS stay visible: spotting a gun in a claw
+  // across the island is core gameplay and must not LOD away.
+  private detailParts: THREE.Object3D[] = [];
+  public lodFar = false;
+
+  public setLodFar(far: boolean): void {
+    if (far === this.lodFar) return;
+    this.lodFar = far;
+    for (const part of this.detailParts) part.visible = !far;
+    if (far) {
+      // Neutral pose so a crab does not freeze mid-flail when it goes far.
+      this.bodyPivot.rotation.set(0, 0, 0);
+      this.bodyPivot.scale.set(1, 1, 1);
+      this.leftClaw.rotation.set(0, 0, 0);
+      this.rightClaw.rotation.set(0, 0, 0);
+    }
+  }
+
   private hpSprite: THREE.Sprite | null = null;
   private hpCanvas: HTMLCanvasElement | null = null;
   private hpTex: THREE.CanvasTexture | null = null;
@@ -202,10 +224,12 @@ export class CrabVisual {
     ridge2.position.set(0, 0.28, -0.34);
     ridge2.scale.set(0.62, 0.75, 0.9);
     this.bodyPivot.add(ridge1, ridge2);
+    this.detailParts.push(ridge1, ridge2);
 
     const belly = new THREE.Mesh(bellyGeo, shellBellyMat);
     belly.position.y = -0.14;
     this.bodyPivot.add(belly);
+    this.detailParts.push(belly);
 
     // Expressive stalked crab eyes (sleeker proportions)
     for (const side of [-1, 1]) {
@@ -223,6 +247,7 @@ export class CrabVisual {
 
       stalk.add(eye);
       this.bodyPivot.add(stalk);
+      this.detailParts.push(stalk);
     }
 
     // Articulated Pincers
@@ -288,10 +313,12 @@ export class CrabVisual {
       const lRig = this.createArticulatedLeg(-1, legZOffsets[i]);
       this.bodyPivot.add(lRig.hip);
       this.leftLegs.push(lRig);
+      this.detailParts.push(lRig.hip);
 
       const rRig = this.createArticulatedLeg(1, legZOffsets[i]);
       this.bodyPivot.add(rRig.hip);
       this.rightLegs.push(rRig);
+      this.detailParts.push(rRig.hip);
     }
 
     this.root.scale.setScalar(scale);
@@ -340,6 +367,8 @@ export class CrabVisual {
     lowerPincer.position.set(side * 0.04, -0.02, 0.65);
     g.add(lowerPincer);
 
+    // Arm + pincers are detail; the claw bulb itself stays at all distances.
+    this.detailParts.push(arm, upperPincer, lowerPincer);
     return g;
   }
 
@@ -567,6 +596,18 @@ export class CrabVisual {
       this.buryMound.scale.set(0.55 + p * 0.72, 0.18 + p * 1.15, 0.55 + p * 0.72);
       this.droppedPistol.position.y = 0.14 - p * 0.13;
       this.droppedShotgun.position.y = 0.16 - p * 0.14;
+    }
+
+    if (this.lodFar) {
+      // Far LOD: position lerp + weapon/burrow/chat above already ran; skip
+      // body/leg/claw animation math (invisible at this distance anyway).
+      this.bodyPivot.position.y = 0.52 - this.burrowDepth * 1.28;
+      this.groundShadow.visible = this.burrowDepth < 0.65;
+      if (this.chatSprite) {
+        const baseH = this.hpSprite && this.hpSprite.visible ? 2.42 : 2.12;
+        this.chatSprite.position.y = baseH;
+      }
+      return;
     }
 
     // Advance leg scuttle clock proportional to real speed (extra frantic when panicking!)

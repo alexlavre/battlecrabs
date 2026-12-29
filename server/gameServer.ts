@@ -1,13 +1,15 @@
 import type { WebSocket } from 'ws';
 import { GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
+import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
-  AmmoBoxSnapshot,
+  AmmoBoxWire,
   ClientMessage,
   CrabActionState,
-  CrabSnapshot,
+  CrabWire,
   GameEffectEvent,
   LeaderboardEntry,
-  PredatorSeagullSnapshot,
+  LeaderboardWire,
+  SeagullWire,
   SelfPlayerState,
   ServerMessage,
   ShotgunPickupSnapshot,
@@ -68,6 +70,10 @@ interface PlayerEntity {
   playerKills: number;
   npcKills: number;
   score: number;
+
+  // Last leaderboard version this client received; leaderboard is only
+  // re-sent when it changes (it was ~90B x 20Hz x every client before).
+  sentLeaderboardVersion: number;
 }
 
 interface PredatorSeagull {
@@ -138,6 +144,8 @@ export class GameServer {
   private nextShotgunSpawnAt = 0;
   private nextSeagullAt = Date.now() + 7000;
   private pendingEvents: GameEffectEvent[] = [];
+  private leaderboardVersion = 0;
+  private lastLeaderboardJson = '';
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private lastTickTime = Date.now();
 
@@ -259,6 +267,7 @@ export class GameServer {
       playerKills: 0,
       npcKills: 0,
       score: 0,
+      sentLeaderboardVersion: -1,
     };
 
     this.clients.set(ws, entity);
@@ -1397,49 +1406,33 @@ export class GameServer {
       }
     }
 
-    const crabs: CrabSnapshot[] = this.npcManager.getSnapshots();
+    // Compact wire tuples (see shared/protocol.ts): ~3x smaller than keyed
+    // objects, which matters at 136 crabs x 20Hz x every connected client.
+    const crabs: CrabWire[] = this.npcManager.getWireSnapshots();
     for (const player of this.playersById.values()) {
       if (!player.joined || !player.alive) continue;
       const buryProgress =
         player.buryStartAt !== null
           ? Math.min(1, (now - player.buryStartAt) / GAME_CONSTANTS.BURY_DURATION_MS)
           : 0;
-      crabs.push({
-        id: player.id,
-        x: round2(player.x),
-        y: round2(player.y),
-        z: round2(player.z),
-        rotY: round2(player.rotY),
-        scale: round2(player.scale),
-        hp: Math.round(player.hp),
-        maxHp: player.maxHp,
-        state: player.state,
-        weapon: player.weapon,
-        buryProgress: round2(buryProgress),
-        chatText: player.chatText,
-      });
+      const wire: CrabWire = [
+        player.id, round2(player.x), round2(player.y), round2(player.z),
+        round2(player.rotY), round2(player.scale), Math.round(player.hp),
+        crabStateIndex(player.state), weaponStateIndex(player.weapon),
+        round2(buryProgress),
+      ];
+      if (player.chatText) wire.push(player.chatText);
+      crabs.push(wire);
     }
 
-    const seagulls: PredatorSeagullSnapshot[] = this.seagulls.map((g) => ({
-      id: g.id,
-      x: round2(g.x),
-      y: round2(g.y),
-      z: round2(g.z),
-      rotY: round2(g.rotY),
-      pitch: round2(g.pitch),
-      phase: g.phase,
-      targetId: g.targetId,
-      targetX: round2(g.targetX),
-      targetZ: round2(g.targetZ),
-    }));
+    const seagulls: SeagullWire[] = this.seagulls.map((g) => [
+      g.id, round2(g.x), round2(g.y), round2(g.z), round2(g.rotY), round2(g.pitch),
+      g.phase === 'escape' ? 1 : 0, g.targetId, round2(g.targetX), round2(g.targetZ),
+    ]);
 
-    const ammoBoxes: AmmoBoxSnapshot[] = this.ammoBoxes.map((b) => ({
-      id: b.id,
-      x: round2(b.x),
-      y: round2(b.y),
-      z: round2(b.z),
-      rotY: round2(b.rotY),
-    }));
+    const ammoBoxes: AmmoBoxWire[] = this.ammoBoxes.map((b) => [
+      b.id, round2(b.x), round2(b.y), round2(b.z), round2(b.rotY),
+    ]);
 
     const shotgunPickup: ShotgunPickupSnapshot | null = this.shotgunPickup
       ? {
@@ -1450,15 +1443,35 @@ export class GameServer {
         }
       : null;
 
-    const leaderboard = this.getLeaderboard();
+    // Leaderboard only re-sent when it actually changes (kills/joins/deaths).
+    const leaderboardWire: LeaderboardWire[] = this.getLeaderboard().map((e) => [
+      e.id, e.name, e.playerKills, e.npcKills, e.score, e.alive ? 1 : 0,
+    ]);
+    const leaderboardJson = JSON.stringify(leaderboardWire);
+    if (leaderboardJson !== this.lastLeaderboardJson) {
+      this.lastLeaderboardJson = leaderboardJson;
+      this.leaderboardVersion++;
+    }
     const onlinePlayers = this.getJoinedPlayerCount();
     const eventsToSend = this.pendingEvents.length > 0 ? this.pendingEvents.splice(0) : null;
+    // Serialize the shared parts ONCE per tick; previously the whole ~21KB
+    // snapshot was JSON.stringify'd separately for every client. Only the
+    // small per-player `self` object differs, so it is spliced in below.
+    const eventsJson = eventsToSend
+      ? JSON.stringify({ type: 'events', events: eventsToSend })
+      : null;
+    const snapshotHead =
+      `{"type":"snapshot","serverTime":${now},"crabs":${JSON.stringify(crabs)}` +
+      `,"seagulls":${JSON.stringify(seagulls)},"ammoBoxes":${JSON.stringify(ammoBoxes)}` +
+      `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"onlinePlayers":${onlinePlayers},"self":`;
+    const snapshotTailWithLeaderboard = `,"leaderboard":${leaderboardJson}}`;
+    const snapshotTail = '}';
 
     for (const player of this.clients.values()) {
       if (player.ws.readyState !== 1) continue;
 
-      if (eventsToSend) {
-        this.send(player.ws, { type: 'events', events: eventsToSend });
+      if (eventsJson) {
+        this.sendRaw(player.ws, eventsJson);
       }
 
       const selfState: SelfPlayerState | undefined = player.joined
@@ -1496,17 +1509,17 @@ export class GameServer {
           }
         : undefined;
 
-      this.send(player.ws, {
-        type: 'snapshot',
-        serverTime: now,
-        crabs,
-        seagulls,
-        ammoBoxes,
-        shotgunPickup,
-        self: selfState,
-        leaderboard,
-        onlinePlayers,
-      });
+      const includeLeaderboard =
+        player.sentLeaderboardVersion !== this.leaderboardVersion;
+      if (includeLeaderboard) {
+        player.sentLeaderboardVersion = this.leaderboardVersion;
+      }
+      this.sendRaw(
+        player.ws,
+        snapshotHead +
+          JSON.stringify(selfState ?? null) +
+          (includeLeaderboard ? snapshotTailWithLeaderboard : snapshotTail)
+      );
     }
   }
 
@@ -1538,8 +1551,12 @@ export class GameServer {
   }
 
   private send(ws: WebSocket, msg: ServerMessage): void {
+    this.sendRaw(ws, JSON.stringify(msg));
+  }
+
+  private sendRaw(ws: WebSocket, json: string): void {
     try {
-      ws.send(JSON.stringify(msg));
+      ws.send(json);
     } catch {
       // Ignore broken socket
     }

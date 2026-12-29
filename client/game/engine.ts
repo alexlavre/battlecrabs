@@ -661,7 +661,8 @@ export class BattleCrabsEngine {
       }
 
       case 'snapshot': {
-        this.leaderboard = msg.leaderboard;
+        // Leaderboard is omitted from snapshots where it did not change.
+        if (msg.leaderboard) this.leaderboard = msg.leaderboard;
         this.onlinePlayers = msg.onlinePlayers;
 
         // Detect respawn so local position teleports to new server spawn cleanly
@@ -1421,10 +1422,21 @@ export class BattleCrabsEngine {
     const emitParticlesNow = now - this.lastParticleTick > 180;
     if (emitParticlesNow) this.lastParticleTick = now;
 
+    const camX = this.env.camera.position.x;
+    const camZ = this.env.camera.position.z;
     for (const [id, crab] of this.crabs) {
       const isLocal = id === this.playerId;
       const gx = crab.root.position.x;
       const gz = crab.root.position.z;
+      // Distance LOD with hysteresis (far >42, near again <38) so crabs on
+      // the boundary do not flicker detail parts on/off.
+      if (!isLocal) {
+        const dx = gx - camX;
+        const dz = gz - camZ;
+        const distSq = dx * dx + dz * dz;
+        if (!crab.lodFar && distSq > 42 * 42) crab.setLodFar(true);
+        else if (crab.lodFar && distSq < 38 * 38) crab.setLodFar(false);
+      }
       const groundY = getTerrainHeight(gx, gz);
       crab.update(dt, timeSec, groundY, isLocal);
 

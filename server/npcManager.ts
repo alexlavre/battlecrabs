@@ -1,5 +1,6 @@
 import { CRAB_PANIC_LINES, GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
-import type { CrabActionState, CrabSnapshot } from '../shared/protocol.js';
+import { crabStateIndex } from '../shared/protocol.js';
+import type { CrabActionState, CrabWire } from '../shared/protocol.js';
 import {
   findSafeBeachSpawn,
   getIslandCoastRadius,
@@ -39,11 +40,15 @@ function randomRange(min: number, max: number): number {
 
 export class NpcManager {
   public npcs: Map<string, NpcCrab> = new Map();
+  // NPCs are created once and respawn in place, so the list never changes;
+  // cache it instead of Array.from(map.values()) every tick.
+  private npcList: NpcCrab[] = [];
 
   constructor(count: number = GAME_CONSTANTS.NPC_COUNT) {
     for (let i = 0; i < count; i++) {
       this.spawnNpc(true);
     }
+    this.npcList = Array.from(this.npcs.values());
   }
 
   private spawnNpc(initial: boolean): NpcCrab {
@@ -193,7 +198,7 @@ export class NpcManager {
   }
 
   public update(dt: number, now: number): void {
-    const npcList = Array.from(this.npcs.values());
+    const npcList = this.npcList;
 
     for (const npc of npcList) {
       if (npc.chatText && now > npc.chatUntil) {
@@ -310,8 +315,12 @@ export class NpcManager {
     for (const other of allNpcs) {
       if (other.id === npc.id) continue;
       if (other.state !== 'walk' && other.state !== 'idle') continue;
-      const d = Math.hypot(other.x - npc.x, other.z - npc.z);
-      if (d > 1.3 && d < 3.6) {
+      // Squared-distance reject avoids Math.hypot in this O(n) scan.
+      const dx = other.x - npc.x;
+      if (dx > 3.6 || dx < -3.6) continue;
+      const dz = other.z - npc.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > 1.69 && dSq < 12.96) {
         const duration = randomRange(3.2, 5.4);
         npc.state = 'talk';
         npc.stateTimer = duration;
@@ -381,24 +390,18 @@ export class NpcManager {
     }
   }
 
-  public getSnapshots(): CrabSnapshot[] {
-    const out: CrabSnapshot[] = [];
-    for (const npc of this.npcs.values()) {
+  /** Compact wire tuples directly (see shared/protocol.ts), no temp objects. */
+  public getWireSnapshots(): CrabWire[] {
+    const out: CrabWire[] = [];
+    for (const npc of this.npcList) {
       if (npc.state === 'dead') continue;
-      out.push({
-        id: npc.id,
-        x: round2(npc.x),
-        y: round2(npc.y),
-        z: round2(npc.z),
-        rotY: round2(npc.rotY),
-        scale: round2(npc.scale),
-        hp: Math.round(npc.hp),
-        maxHp: npc.maxHp,
-        state: npc.state,
-        weapon: 'hidden',
-        buryProgress: 0,
-        chatText: npc.chatText,
-      });
+      // weaponIdx 0 = hidden, buryProgress 0: NPCs never carry guns.
+      const wire: CrabWire = [
+        npc.id, round2(npc.x), round2(npc.y), round2(npc.z), round2(npc.rotY),
+        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0,
+      ];
+      if (npc.chatText) wire.push(npc.chatText);
+      out.push(wire);
     }
     return out;
   }

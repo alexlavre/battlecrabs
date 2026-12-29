@@ -1,3 +1,4 @@
+import { decodeSnapshotMessage } from '../shared/protocol';
 import type { ClientMessage, ServerMessage } from '../shared/protocol';
 
 export interface NetworkCallbacks {
@@ -29,7 +30,10 @@ export class NetworkClient {
 
     ws.addEventListener('message', (ev) => {
       try {
-        const msg = JSON.parse(String(ev.data)) as ServerMessage;
+        const raw = JSON.parse(String(ev.data));
+        // Snapshots arrive in compact tuple form (see shared/protocol.ts);
+        // everything else is already in engine-ready shape.
+        const msg = (raw.type === 'snapshot' ? decodeSnapshotMessage(raw) : raw) as ServerMessage;
         this.callbacks.onMessage(msg);
       } catch {
         // Ignore malformed packets

@@ -16,6 +16,82 @@ export type CrabActionState =
 
 export type WeaponVisualState = 'hidden' | 'pistol' | 'shotgun' | 'knife';
 
+// ---------------------------------------------------------------------------
+// Compact snapshot wire encoding (perf).
+//
+// A full snapshot is 135 NPCs + players at 20Hz. As keyed JSON objects that
+// was ~21KB per snapshot (~414KB/s per client), 96% of it crab objects whose
+// keys alone were ~half the bytes. On the wire each crab is therefore a
+// positional tuple with enum states as small ints; client/network.ts decodes
+// tuples back into the readable CrabSnapshot objects the engine uses, so game
+// code never sees the compact form. Server and client ship together, so the
+// tuple layout only needs to stay in sync within this file.
+//
+// CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, chatText?]
+// maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
+// ---------------------------------------------------------------------------
+export const CRAB_STATE_ORDER: CrabActionState[] = [
+  'idle', 'walk', 'panic', 'jump', 'roll', 'cover', 'dig', 'talk', 'wade',
+  'bury_gun', 'loot_box', 'burrowed', 'knife_slash', 'dead',
+];
+export const WEAPON_STATE_ORDER: WeaponVisualState[] = ['hidden', 'pistol', 'shotgun', 'knife'];
+
+export type CrabWire = [
+  string, number, number, number, number, number, number, number, number, number,
+  (string | undefined)?,
+];
+// [id, x, y, z, rotY, pitch, phaseIdx(0=dive,1=escape), targetId, targetX, targetZ]
+export type SeagullWire = [string, number, number, number, number, number, number, string, number, number];
+// [id, x, y, z, rotY]
+export type AmmoBoxWire = [string, number, number, number, number];
+// [id, name, playerKills, npcKills, score, alive(0|1)]
+export type LeaderboardWire = [string, string, number, number, number, number];
+
+export function crabStateIndex(state: CrabActionState): number {
+  return CRAB_STATE_ORDER.indexOf(state);
+}
+export function weaponStateIndex(weapon: WeaponVisualState): number {
+  return WEAPON_STATE_ORDER.indexOf(weapon);
+}
+
+/** Decodes a raw parsed snapshot message (tuples) into engine-ready objects. */
+export function decodeSnapshotMessage(raw: any): ServerMessage {
+  const crabs: CrabSnapshot[] = (raw.crabs as CrabWire[]).map((c) => ({
+    id: c[0], x: c[1], y: c[2], z: c[3], rotY: c[4], scale: c[5], hp: c[6],
+    maxHp: 100,
+    state: CRAB_STATE_ORDER[c[7]] ?? 'idle',
+    weapon: WEAPON_STATE_ORDER[c[8]] ?? 'hidden',
+    buryProgress: c[9],
+    chatText: c[10],
+  }));
+  const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
+    id: g[0], x: g[1], y: g[2], z: g[3], rotY: g[4], pitch: g[5],
+    phase: g[6] === 1 ? 'escape' : 'dive',
+    targetId: g[7], targetX: g[8], targetZ: g[9],
+  }));
+  const ammoBoxes: AmmoBoxSnapshot[] = ((raw.ammoBoxes ?? []) as AmmoBoxWire[]).map((b) => ({
+    id: b[0], x: b[1], y: b[2], z: b[3], rotY: b[4],
+  }));
+  // Leaderboard is only sent when it changes (or first snapshot for a client);
+  // undefined means "keep the previous one".
+  const leaderboard: LeaderboardEntry[] | undefined = raw.leaderboard
+    ? (raw.leaderboard as LeaderboardWire[]).map((e) => ({
+        id: e[0], name: e[1], playerKills: e[2], npcKills: e[3], score: e[4], alive: e[5] === 1,
+      }))
+    : undefined;
+  return {
+    type: 'snapshot',
+    serverTime: raw.serverTime,
+    crabs,
+    seagulls,
+    ammoBoxes,
+    shotgunPickup: raw.shotgunPickup ?? null,
+    self: raw.self,
+    leaderboard: leaderboard as LeaderboardEntry[],
+    onlinePlayers: raw.onlinePlayers,
+  };
+}
+
 /**
  * Compact state broadcast for ANY crab (NPC or player).
  */
