@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, coconutDamage, coconutLandedFuseMs, pickCrabLine, solveTargetedThrow, throwOriginVelocity } from '../shared/constants.js';
+import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, coconutDamage, coconutLandedFuseMs, volcanoDamage, pickCrabLine, solveTargetedThrow, throwOriginVelocity } from '../shared/constants.js';
 import type { MutatorId } from '../shared/constants.js';
 import { ANIMAL_NAMES, crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
@@ -19,6 +19,7 @@ import type {
   RosterWire,
   SeagullWire,
   SmokeCloudWire,
+  VolcanoWire,
   SelfPlayerState,
   ServerMessage,
   ShotgunPickupSnapshot,
@@ -30,6 +31,7 @@ import {
   getTerrainHeight,
   getWorldLayout,
   resolveWorldBoundsAndCollisions,
+  VOLCANO_ISLAND,
 } from '../shared/worldData.js';
 import { NpcManager } from './npcManager.js';
 import { ParrotManager } from './parrotManager.js';
@@ -330,6 +332,24 @@ export class GameServer {
   private goldenNpcId: string | null = null;
   private goldenUntil = 0;
   private nextGoldenAt = Date.now() + envMs('GOLDEN_INTERVAL_MS', 90000);
+  // Volcano island event state (see updateVolcano).
+  private volcanoPhase: 'idle' | 'warning' | 'erupting' = 'idle';
+  private volcanoPhaseEndsAt = 0;
+  private volcanoEruptionStartedAt = 0;
+  private nextVolcanoAt =
+    Date.now() +
+    (envMs('VOLCANO_FIRST_MS', 0) ||
+      GAME_CONSTANTS.VOLCANO_FIRST_MIN_MS +
+        Math.random() *
+          (GAME_CONSTANTS.VOLCANO_FIRST_MAX_MS - GAME_CONSTANTS.VOLCANO_FIRST_MIN_MS));
+  private volcanoRocks: Array<{
+    id: string;
+    x: number; y: number; z: number;
+    vx: number; vy: number; vz: number;
+    targetX: number; targetY: number; targetZ: number;
+    launchedAt: number;
+    impactAt: number;
+  }> = [];
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private lastTickTime = Date.now();
 
@@ -2157,7 +2177,7 @@ export class GameServer {
     damage: number,
     attackerId: string,
     attackerName: string,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano',
     dirX: number,
     dirY: number,
     dirZ: number,
@@ -2526,6 +2546,10 @@ export class GameServer {
     // Celebration state: everyone alive, throwables/clouds cleared.
     this.projectiles = [];
     this.smokeClouds = [];
+    // Volcano calms down for the podium; next eruption rescheduled.
+    this.volcanoPhase = 'idle';
+    this.volcanoRocks = [];
+    this.scheduleNextVolcano(now);
     for (const player of this.playersById.values()) {
       player.coconutCookStartedAt = null; // lit bombs fizzle at round end
     }
@@ -2698,6 +2722,198 @@ export class GameServer {
     }
   }
 
+  // ---- Volcano island event ---------------------------------------------
+  // Random eruptions from the offshore volcano: 3s warning (rumble,
+  // banner, crater glow), then 6-10 lava rocks arc onto the crab island.
+  // Red markers show each impact zone; direct hit = instant death, near
+  // = falloff damage + knockback + concussion, burrowed = safe. NPCs
+  // stampede, parrots scatter. Never during intermission or empty island.
+
+  private scheduleNextVolcano(now: number): void {
+    const override = envMs('VOLCANO_INTERVAL_MS', 0);
+    this.nextVolcanoAt =
+      now +
+      (override ||
+        GAME_CONSTANTS.VOLCANO_INTERVAL_MIN_MS +
+          Math.random() *
+            (GAME_CONSTANTS.VOLCANO_INTERVAL_MAX_MS - GAME_CONSTANTS.VOLCANO_INTERVAL_MIN_MS));
+  }
+
+  private updateVolcano(dt: number, now: number): void {
+    if (this.volcanoPhase === 'idle') {
+      if (
+        this.roundPhase === 'playing' &&
+        this.getJoinedPlayerCount() > 0 &&
+        now >= this.nextVolcanoAt
+      ) {
+        this.volcanoPhase = 'warning';
+        this.volcanoPhaseEndsAt = now + GAME_CONSTANTS.VOLCANO_WARNING_MS;
+        this.pendingEvents.push({
+          type: 'volcano_warning',
+          x: VOLCANO_ISLAND.x, y: VOLCANO_ISLAND.craterY, z: VOLCANO_ISLAND.z,
+        });
+        // The island feels it first: NPCs panic, parrots scatter.
+        this.npcManager.triggerPanicNear(0, 0, 95, now);
+        this.parrotManager.scatter(now, this.pendingEvents);
+      }
+      return;
+    }
+
+    if (this.volcanoPhase === 'warning') {
+      if (now >= this.volcanoPhaseEndsAt) this.eruptVolcano(now);
+      return;
+    }
+
+    // Erupting: integrate lava rocks until impact.
+    for (let i = this.volcanoRocks.length - 1; i >= 0; i--) {
+      const rock = this.volcanoRocks[i];
+      if (now < rock.launchedAt) continue; // still in the crater
+      rock.vy -= GAME_CONSTANTS.GRAVITY * dt;
+      rock.x += rock.vx * dt;
+      rock.y += rock.vy * dt;
+      rock.z += rock.vz * dt;
+      if (now >= rock.impactAt || rock.y <= rock.targetY) {
+        this.volcanoRocks.splice(i, 1);
+        this.volcanoRockImpact(rock.targetX, rock.targetY, rock.targetZ, now);
+      }
+    }
+    if (this.volcanoRocks.length === 0 && now >= this.volcanoPhaseEndsAt) {
+      this.volcanoPhase = 'idle';
+      this.scheduleNextVolcano(now);
+    }
+  }
+
+  private eruptVolcano(now: number): void {
+    this.volcanoPhase = 'erupting';
+    this.volcanoEruptionStartedAt = now;
+    const count =
+      GAME_CONSTANTS.VOLCANO_ROCK_COUNT_MIN +
+      Math.floor(
+        Math.random() *
+          (GAME_CONSTANTS.VOLCANO_ROCK_COUNT_MAX - GAME_CONSTANTS.VOLCANO_ROCK_COUNT_MIN + 1)
+      );
+    const alivePlayers = Array.from(this.playersById.values()).filter(
+      (pl) => pl.joined && pl.alive
+    );
+    let lastImpactAt = now;
+    for (let i = 0; i < count; i++) {
+      // Half the rocks hunt near a player (dodgeable offset), half land
+      // on random beach: spectacle everywhere, danger somewhere.
+      let tx: number;
+      let tz: number;
+      if (alivePlayers.length > 0 && Math.random() < 0.55) {
+        const victim = alivePlayers[Math.floor(Math.random() * alivePlayers.length)];
+        const a = Math.random() * Math.PI * 2;
+        const off = 3 + Math.random() * 13;
+        tx = victim.x + Math.cos(a) * off;
+        tz = victim.z + Math.sin(a) * off;
+        if (getTerrainHeight(tx, tz) < -0.2) {
+          const pos = findSafeBeachSpawn();
+          tx = pos.x;
+          tz = pos.z;
+        }
+      } else {
+        const pos = findSafeBeachSpawn();
+        tx = pos.x;
+        tz = pos.z;
+      }
+      const ty = getTerrainHeight(tx, tz);
+      const flightMs =
+        GAME_CONSTANTS.VOLCANO_ROCK_FLIGHT_MIN_MS +
+        Math.random() *
+          (GAME_CONSTANTS.VOLCANO_ROCK_FLIGHT_MAX_MS - GAME_CONSTANTS.VOLCANO_ROCK_FLIGHT_MIN_MS);
+      const flightSec = flightMs / 1000;
+      // Stagger launches over ~1.2s so markers appear in a readable wave.
+      const launchDelayMs = (i / count) * 1200;
+      const ox = VOLCANO_ISLAND.x + (Math.random() - 0.5) * 5;
+      const oy = VOLCANO_ISLAND.craterY + 1;
+      const oz = VOLCANO_ISLAND.z + (Math.random() - 0.5) * 5;
+      const g = GAME_CONSTANTS.GRAVITY;
+      this.volcanoRocks.push({
+        id: 'vr_' + Math.random().toString(36).slice(2, 8),
+        x: ox, y: oy, z: oz,
+        vx: (tx - ox) / flightSec,
+        // y(t) = oy + vy*t - g*t^2/2, solved for y(flight) = ty.
+        vy: (ty - oy) / flightSec + (g * flightSec) / 2,
+        vz: (tz - oz) / flightSec,
+        targetX: tx, targetY: ty, targetZ: tz,
+        launchedAt: now + launchDelayMs,
+        impactAt: now + launchDelayMs + flightMs,
+      });
+      lastImpactAt = Math.max(lastImpactAt, now + launchDelayMs + flightMs);
+    }
+    // Rocks with a launch delay sit in the crater until their moment;
+    // the snapshot hides them until launched (flightRatio < 0).
+    this.volcanoPhaseEndsAt = lastImpactAt + 1500;
+    this.pendingEvents.push({
+      type: 'volcano_eruption',
+      x: VOLCANO_ISLAND.x, y: VOLCANO_ISLAND.craterY, z: VOLCANO_ISLAND.z,
+      rockCount: count,
+    });
+    this.npcManager.triggerStampede(0, 0, 95, now);
+    this.wildlifeManager.scareNear(0, 0, 95);
+  }
+
+  private volcanoRockImpact(x: number, y: number, z: number, now: number): void {
+    const radius = GAME_CONSTANTS.VOLCANO_BLAST_RADIUS;
+    this.pendingEvents.push({
+      type: 'volcano_impact',
+      x: round2(x), y: round2(y), z: round2(z),
+      radius,
+      concussionRadius: GAME_CONSTANTS.VOLCANO_CONCUSSION_RADIUS,
+      concussionMs: GAME_CONSTANTS.CONCUSSION_MS,
+    });
+    this.npcManager.triggerStampede(x, z, radius + 10, now);
+    this.wildlifeManager.scareNear(x, z, radius + 10);
+
+    // Players: direct hit kills, near zone falloff, burrowed safe,
+    // roll halves near damage only. See volcanoDamage in constants.
+    for (const victim of Array.from(this.playersById.values())) {
+      if (!victim.joined || !victim.alive || now < victim.burrowUntil) continue;
+      const dx = victim.x - x;
+      const dz = victim.z - z;
+      const dist = Math.hypot(dx, dz);
+      const dmg = volcanoDamage(dist, victim.state === 'roll');
+      if (dmg <= 0) continue;
+      const inv = dist > 0.01 ? 1 / dist : 0;
+      this.damagePlayer(
+        victim, dmg, 'volcano', 'Volcano Rock', 'volcano',
+        dx * inv, 0.65, dz * inv, now
+      );
+    }
+
+    // NPCs + golden: same curve, no points, no karma for anyone.
+    for (const npc of Array.from(this.npcManager.npcs.values())) {
+      if (npc.state === 'dead') continue;
+      const dx = npc.x - x;
+      const dz = npc.z - z;
+      const dist = Math.hypot(dx, dz);
+      const dmg = volcanoDamage(dist, false);
+      if (dmg <= 0) continue;
+      const res = this.npcManager.damageNpc(npc.id, dmg, now, x, z);
+      if (!res) continue;
+      const inv = dist > 0.01 ? 1 / dist : 0;
+      this.pendingEvents.push({
+        type: 'hit', victimId: res.npc.id, victimIsPlayer: false,
+        attackerId: 'volcano', weapon: 'volcano', damage: dmg,
+        hpRemaining: Math.round(res.npc.hp),
+        x: round2(res.npc.x), y: round2(res.npc.y), z: round2(res.npc.z),
+        dirX: round2(dx * inv), dirY: 0.65, dirZ: round2(dz * inv),
+      });
+      if (res.killed) {
+        const golden = !!res.npc.golden;
+        this.pendingEvents.push({
+          type: 'kill', victimId: res.npc.id, victimIsPlayer: false,
+          victimScale: round2(res.npc.scale), killerId: 'volcano',
+          killerName: 'Volcano Rock', weapon: 'volcano', golden,
+          x: round2(res.npc.x), y: round2(res.npc.y), z: round2(res.npc.z),
+          dirX: round2(dx * inv), dirY: 0.65, dirZ: round2(dz * inv),
+        });
+        if (golden) this.onGoldenKilled(now);
+      }
+    }
+  }
+
   private tick(dt: number, now: number): void {
     const playerPositions = Array.from(this.playersById.values())
       .filter((pl) => pl.joined && pl.alive)
@@ -2728,6 +2944,7 @@ export class GameServer {
     this.updateCoconutCooking(now);
     this.updateProjectiles(dt, now);
     this.updateKraken(now);
+    this.updateVolcano(dt, now);
     this.updatePredatorSeagulls(now);
     if (!this.coconutPickup && now >= this.nextCoconutSpawnAt) {
       this.spawnCoconutPickup();
@@ -2979,6 +3196,22 @@ export class GameServer {
       pr.id, pr.kind === 'coconut' ? 1 : 0, round2(pr.x), round2(pr.y), round2(pr.z),
     ]);
     const parrots: ParrotWire[] = this.parrotManager.getWireSnapshots(now);
+    const volcanoWire: VolcanoWire = [
+      this.volcanoPhase === 'erupting' ? 2 : this.volcanoPhase === 'warning' ? 1 : 0,
+      this.volcanoPhase === 'warning'
+        ? round2(Math.max(0, Math.min(1, 1 - (this.volcanoPhaseEndsAt - now) / GAME_CONSTANTS.VOLCANO_WARNING_MS)))
+        : this.volcanoPhase === 'erupting'
+          ? round2(Math.max(0, Math.min(1, (this.volcanoPhaseEndsAt - now) / 6000)))
+          : 0,
+      this.volcanoRocks
+        .filter((r) => now >= r.launchedAt)
+        .map((r) => [
+          r.id, round2(r.x), round2(r.y), round2(r.z),
+          round2(r.targetX), round2(r.targetZ),
+          Math.max(0, Math.round(r.impactAt - now)),
+          round2(Math.max(0, Math.min(1, (now - r.launchedAt) / Math.max(1, r.impactAt - r.launchedAt)))),
+        ] as VolcanoWire[2][number]),
+    ];
     const animals: AnimalWire[] = this.wildlifeManager.getWire();
     const smokeClouds: SmokeCloudWire[] = this.smokeClouds.map((cl) => [
       cl.id, round2(cl.x), round2(cl.y), round2(cl.z), cl.radius,
@@ -3014,7 +3247,7 @@ export class GameServer {
       `,"cigarettePacks":${JSON.stringify(cigarettePacks)}` +
       `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"coconutPickup":${JSON.stringify(coconutPickup)}` +
       `,"projectiles":${JSON.stringify(projectiles)},"smokeClouds":${JSON.stringify(smokeClouds)}` +
-      `,"parrots":${JSON.stringify(parrots)}` +
+      `,"parrots":${JSON.stringify(parrots)},"volcano":${JSON.stringify(volcanoWire)}` +
       `,"round":${roundJson},"onlinePlayers":${onlinePlayers},"self":`;
     const snapshotTailWithLeaderboard = `,"leaderboard":${leaderboardJson}}`;
     const snapshotTailWithRoster = `,"roster":${rosterJson}}`;

@@ -88,6 +88,20 @@ export interface SeaweedProp {
   rotation: number;
 }
 
+/**
+ * Volcano island offshore NW of the crab island: visible set dressing and
+ * the server-authoritative eruption origin. It is outside the playable
+ * bounds (the kraken guards the water anyway) and has no colliders.
+ */
+export const VOLCANO_ISLAND = {
+  x: -108,
+  z: -62,
+  radius: 36,
+  height: 34,
+  craterY: 31.5,
+  craterRadius: 7.5,
+} as const;
+
 export interface WorldLayout {
   shipwreck: ShipwreckPlacement;
   palms: PalmTreeProp[];

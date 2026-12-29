@@ -278,7 +278,53 @@ export const GAME_CONSTANTS = {
   FINAL_MINUTE_MS: 60000,
   FINAL_MINUTE_POINTS_MULTIPLIER: 2,
   FINAL_MINUTE_SEAGULL_INTERVAL_MULTIPLIER: 0.55, // dive interval x this
+
+  // ---- Volcano island event -------------------------------------------
+  // The offshore volcano randomly awakens: warning rumble/banner, then
+  // lava rocks arc onto the crab island. Red ground markers show each
+  // impact zone with a shrinking ring. Direct hit = instant death;
+  // near the zone = falloff damage + knockback + concussion. Burrowed
+  // crabs are safe underground; rolling halves near damage, never a
+  // direct hit. Env overrides for tests: VOLCANO_FIRST_MS (first
+  // eruption delay), VOLCANO_INTERVAL_MS (fixed gap between eruptions).
+  VOLCANO_INTERVAL_MIN_MS: 90000,
+  VOLCANO_INTERVAL_MAX_MS: 180000,
+  VOLCANO_FIRST_MIN_MS: 45000, // first eruption comes sooner so players learn it exists
+  VOLCANO_FIRST_MAX_MS: 90000,
+  VOLCANO_WARNING_MS: 3000, // rumble + banner + crater glow before rocks fly
+  VOLCANO_ROCK_COUNT_MIN: 6,
+  VOLCANO_ROCK_COUNT_MAX: 10,
+  VOLCANO_ROCK_FLIGHT_MIN_MS: 2500,
+  VOLCANO_ROCK_FLIGHT_MAX_MS: 4000,
+  VOLCANO_DIRECT_RADIUS: 1.6, // inside this: instant death
+  VOLCANO_DIRECT_DAMAGE: 150,
+  VOLCANO_BLAST_RADIUS: 5, // near-damage zone shown by the red marker
+  VOLCANO_NEAR_MAX_DAMAGE: 60, // just outside the direct zone
+  VOLCANO_NEAR_MIN_DAMAGE: 15, // at the marker edge
+  VOLCANO_KNOCKBACK: 15,
+  VOLCANO_CONCUSSION_RADIUS: 9,
 } as const;
+
+/**
+ * Volcano rock damage at a distance from the impact point. Direct zone
+ * (<=1.6u) is lethal and ignores dodge-roll; outside it falls off
+ * quadratically from 60 to 15 at the 5u marker edge, halved while
+ * rolling. Burrowed immunity is handled by the caller. 0 beyond 5u.
+ */
+export function volcanoDamage(dist: number, rolling: boolean): number {
+  if (dist > GAME_CONSTANTS.VOLCANO_BLAST_RADIUS) return 0;
+  if (dist <= GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS) {
+    return GAME_CONSTANTS.VOLCANO_DIRECT_DAMAGE;
+  }
+  const t =
+    (GAME_CONSTANTS.VOLCANO_BLAST_RADIUS - dist) /
+    (GAME_CONSTANTS.VOLCANO_BLAST_RADIUS - GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS);
+  const dmg = Math.round(
+    GAME_CONSTANTS.VOLCANO_NEAR_MIN_DAMAGE +
+      (GAME_CONSTANTS.VOLCANO_NEAR_MAX_DAMAGE - GAME_CONSTANTS.VOLCANO_NEAR_MIN_DAMAGE) * t * t
+  );
+  return rolling ? Math.round(dmg / 2) : dmg;
+}
 
 export const DEVIL_SCREAMS = [
   'THE DEVIL!! RUN!!',

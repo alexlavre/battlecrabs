@@ -511,7 +511,7 @@ export class ParticleSystem {
     x: number,
     y: number,
     z: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano',
     dirX = 0,
     dirY = 0.3,
     dirZ = 0,
@@ -661,7 +661,7 @@ export class ParticleSystem {
     dirX: number,
     dirY: number,
     dirZ: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano',
     isPlayer: boolean
   ): void {
     // Cap active corpses so frame rate never dips
@@ -1054,6 +1054,132 @@ export class ParticleSystem {
     this.spawnExplosionSmoke(x, y, z, radius);
     this.spawnScorchDecal(x, z, radius * 0.62);
     this.spawnSplatterDecal(x, z, 1.6, 7);
+  }
+
+  /** Lava fountain at the crater when the volcano erupts. */
+  public spawnVolcanoEruption(x: number, y: number, z: number): void {
+    this.spawnFlash(0xff7a26, 120, 130, x, y + 4, z, 0.7);
+    // Molten blobs thrown skyward, raining back into the crater.
+    for (let i = 0; i < 90; i++) {
+      const mesh = this.obtainMesh(
+        i % 3 === 0 ? shardGeo : sparkGeo,
+        i % 4 === 0 ? flashMat : i % 2 === 0 ? sparkMat : emberMat
+      );
+      if (!mesh) break;
+      const a = Math.random() * Math.PI * 2;
+      const spd = Math.random() * 7;
+      mesh.position.set(x + Math.cos(a) * 2.5, y + 1, z + Math.sin(a) * 2.5);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 17 + Math.random() * 17,
+        vz: Math.sin(a) * spd,
+        gravity: 19,
+        life: 0,
+        maxLife: 1.6 + Math.random() * 1.4,
+        startScale: 1.6 + Math.random() * 1.6,
+        endScale: 0.25,
+        spin: 9,
+      });
+    }
+    // Dark ash puffs billowing out of the crater.
+    for (let i = 0; i < 26; i++) {
+      const mesh = this.obtainMesh(puffGeo, darkSmokeMat);
+      if (!mesh) break;
+      const a = Math.random() * Math.PI * 2;
+      mesh.position.set(x + Math.cos(a) * 3.5, y + 2 + Math.random() * 3, z + Math.sin(a) * 3.5);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * (1.5 + Math.random() * 3),
+        vy: 6 + Math.random() * 6,
+        vz: Math.sin(a) * (1.5 + Math.random() * 3),
+        gravity: -1.4,
+        life: 0,
+        maxLife: 2.6 + Math.random() * 1.8,
+        startScale: 3.2,
+        endScale: 10.5,
+        spin: 1.6,
+      });
+    }
+    this.spawnExplosionSmoke(x, y, z, 13);
+  }
+
+  /** Fire trail embers shed by an airborne lava rock. */
+  public spawnLavaTrail(x: number, y: number, z: number): void {
+    for (let i = 0; i < 3; i++) {
+      const mesh = this.obtainMesh(sparkGeo, i === 0 ? flashMat : emberMat);
+      if (!mesh) return;
+      mesh.position.set(
+        x + (Math.random() - 0.5) * 0.8,
+        y + (Math.random() - 0.5) * 0.8,
+        z + (Math.random() - 0.5) * 0.8
+      );
+      this.particles.push({
+        mesh,
+        vx: (Math.random() - 0.5) * 1.4,
+        vy: 0.6 + Math.random() * 1.2,
+        vz: (Math.random() - 0.5) * 1.4,
+        gravity: -0.6,
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.4,
+        startScale: 1.25,
+        endScale: 0.05,
+        spin: 7,
+      });
+    }
+  }
+
+  /** Lava rock impact: fireball, rock shards, smoke column, scorch. */
+  public spawnVolcanoImpact(x: number, y: number, z: number, radius: number): void {
+    this.spawnFlash(0xff8c3a, 74, radius * 7, x, y + 1.8, z, 0.5);
+    for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
+      const ring = new THREE.Mesh(
+        rippleGeo,
+        new THREE.MeshBasicMaterial({
+          color: ringIdx === 0 ? 0xffc98a : 0xd8c39a, transparent: true, opacity: 0.9,
+          depthWrite: false, side: THREE.DoubleSide,
+        })
+      );
+      ring.position.set(x, getTerrainHeight(x, z) + 0.12 + ringIdx * 0.05, z);
+      ring.scale.setScalar(0.6);
+      ring.visible = ringIdx === 0;
+      this.group.add(ring);
+      this.shockwaves.push({
+        mesh: ring,
+        life: ringIdx === 0 ? 0 : -0.14,
+        maxLife: ringIdx === 0 ? 0.7 : 0.9,
+        maxScale: radius * (ringIdx === 0 ? 2.9 : 2.1),
+      });
+    }
+    for (let i = 0; i < 64; i++) {
+      const kind = i % 5;
+      const mesh = this.obtainMesh(
+        kind === 0 ? shardGeo : kind <= 2 ? puffGeo : sparkGeo,
+        kind === 0 ? darkSmokeMat
+          : kind === 1 ? sandMat
+          : kind === 2 ? darkSmokeMat
+          : i % 2 === 0 ? flashMat : emberMat
+      );
+      if (!mesh) break;
+      const a = Math.random() * Math.PI * 2;
+      const spd = 3.5 + Math.random() * 13;
+      mesh.position.set(x, y + 0.4, z);
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 5 + Math.random() * 12,
+        vz: Math.sin(a) * spd,
+        gravity: kind === 2 ? -1.2 : 19,
+        life: 0,
+        maxLife: kind === 2 ? 1.9 : 0.6 + Math.random() * 0.7,
+        startScale: kind === 2 ? 2.1 : 1.55,
+        endScale: kind === 2 ? 5.4 : 0.08,
+        spin: 15,
+      });
+    }
+    this.spawnSandPuff(x, y, z, 20, 2.6);
+    this.spawnExplosionSmoke(x, y, z, radius);
+    this.spawnScorchDecal(x, z, radius * 0.66);
   }
 
   /** Arcade confetti burst (King Crab crowning, golden crab kill). */

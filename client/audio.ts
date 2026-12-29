@@ -1011,4 +1011,81 @@ export class SoundManager {
       osc.start(t); osc.stop(t + 0.36);
     });
   }
+
+  /** Volcano warning: deep earth rumble swelling over ~3s. */
+  public playVolcanoRumble(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.1, Math.min(1, volume));
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(30, now);
+    osc.frequency.linearRampToValueAtTime(52, now + 2.7);
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.75 * v, now + 2.4);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 3.3);
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(120, now);
+    filter.frequency.linearRampToValueAtTime(420, now + 2.8);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.42 * v, now + 2.5);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 3.3);
+  }
+
+  /** Volcano eruption: huge distant boom + roaring ash column. */
+  public playVolcanoEruption(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.1, Math.min(1, volume));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.loop = true;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2600, now);
+    filter.frequency.exponentialRampToValueAtTime(60, now + 2.6);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(1.25 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.3 * v, now + 1.1);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 3.6);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 3.7);
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(88, now);
+    osc.frequency.exponentialRampToValueAtTime(18, now + 1.8);
+    og.gain.setValueAtTime(1.1 * v, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 2.0);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 2.1);
+  }
+
+  /** Falling lava rock whistle; urgency 0..1 raises pitch as it nears. */
+  public playVolcanoWhistle(volume = 1, urgency = 0.5): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.03, Math.min(0.4, volume * 0.34));
+    const k = Math.max(0, Math.min(1, urgency));
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(650 + k * 500, now);
+    osc.frequency.exponentialRampToValueAtTime(1500 + k * 900, now + 0.55);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(v, now + 0.18);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.62);
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.65);
+  }
 }

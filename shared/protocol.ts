@@ -65,6 +65,11 @@ export type RosterWire = [string, string];
 // [id, x, y, z, rotY, stateIdx(0=perched,1=flying,2=mobbing), targetId, squawking(0|1), colorIdx]
 export type ParrotWire = [string, number, number, number, number, number, string, number, number];
 
+// Volcano event wire: [phaseIdx(0=idle,1=warning,2=erupting), phaseRatio, rocks]
+// rock: [id, x, y, z, targetX, targetZ, impactInMs, flightRatio]
+export type VolcanoRockWire = [string, number, number, number, number, number, number, number];
+export type VolcanoWire = [number, number, VolcanoRockWire[]];
+
 // ---- Island wildlife (ambient turtles, snakes, iguanas; killing them costs karma) ----
 export type AnimalKind = 'turtle' | 'snake' | 'iguana';
 export type AnimalState = 'idle' | 'walk' | 'hide' | 'flee';
@@ -158,6 +163,15 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     state: ANIMAL_STATE_ORDER[a[6]] ?? 'idle',
     hp: a[7], maxHp: a[8],
   }));
+  const volcanoRaw = (raw.volcano ?? [0, 0, []]) as VolcanoWire;
+  const volcano: VolcanoSnapshot = {
+    phase: volcanoRaw[0] === 2 ? 'erupting' : volcanoRaw[0] === 1 ? 'warning' : 'idle',
+    phaseRatio: volcanoRaw[1] ?? 0,
+    rocks: (volcanoRaw[2] ?? []).map((r) => ({
+      id: r[0], x: r[1], y: r[2], z: r[3],
+      targetX: r[4], targetZ: r[5], impactInMs: r[6], flightRatio: r[7],
+    })),
+  };
   const roster: RosterEntry[] | undefined = raw.roster
     ? (raw.roster as RosterWire[]).map((r) => ({ id: r[0], name: r[1] }))
     : undefined;
@@ -174,6 +188,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     projectiles,
     smokeClouds,
     parrots,
+    volcano,
     round: raw.round,
     roster: roster as RosterEntry[],
     self: raw.self,
@@ -278,6 +293,25 @@ export interface ParrotSnapshot {
   colorIdx: number;
 }
 
+export interface VolcanoRockSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  impactInMs: number;
+  /** 0 at launch, 1 at impact; drives the shrinking marker ring. */
+  flightRatio: number;
+}
+
+export interface VolcanoSnapshot {
+  phase: 'idle' | 'warning' | 'erupting';
+  /** Warning: 0..1 toward eruption. Erupting: 1 decaying to 0. Idle: 0. */
+  phaseRatio: number;
+  rocks: VolcanoRockSnapshot[];
+}
+
 export interface RosterEntry {
   id: string;
   name: string;
@@ -353,7 +387,7 @@ export interface HitEvent {
   victimId: string;
   victimIsPlayer: boolean;
   attackerId: string;
-  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken';
+  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano';
   damage: number;
   hpRemaining: number;
   x: number;
@@ -379,7 +413,7 @@ export interface KillEvent {
   victimScale: number;
   killerId: string;
   killerName: string;
-  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken';
+  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano';
   /** Points awarded for this kill (incl. streak bonus / mutator). */
   points?: number;
   /** Killer's current killstreak after this kill. */
@@ -603,6 +637,34 @@ export interface ParrotSquawkEvent {
   z: number;
 }
 
+/** The offshore volcano is waking up: rumble, banner, crater glow. */
+export interface VolcanoWarningEvent {
+  type: 'volcano_warning';
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Eruption: lava fountain + rocks launched toward the crab island. */
+export interface VolcanoEruptionEvent {
+  type: 'volcano_eruption';
+  x: number;
+  y: number;
+  z: number;
+  rockCount: number;
+}
+
+/** A lava rock hit the crab island. */
+export interface VolcanoImpactEvent {
+  type: 'volcano_impact';
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  concussionRadius: number;
+  concussionMs: number;
+}
+
 export type GameEffectEvent =
   | ShotEvent
   | SlashEvent
@@ -629,7 +691,10 @@ export type GameEffectEvent =
   | KrakenStrikeEvent
   | DevilTransformEvent
   | KarmaEvent
-  | ParrotSquawkEvent;
+  | ParrotSquawkEvent
+  | VolcanoWarningEvent
+  | VolcanoEruptionEvent
+  | VolcanoImpactEvent;
 
 export type ServerMessage =
   | {
@@ -659,6 +724,7 @@ export type ServerMessage =
       projectiles: ProjectileSnapshot[];
       smokeClouds: SmokeCloudSnapshot[];
       parrots: ParrotSnapshot[];
+      volcano: VolcanoSnapshot;
       round: RoundState;
       roster: RosterEntry[];
       self?: SelfPlayerState;

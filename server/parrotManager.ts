@@ -300,6 +300,27 @@ export class ParrotManager {
     }
   }
 
+  /** Volcano warning: every live parrot abandons its perch/player and
+   *  scatters to a far perch, squawking. They re-acquire snitch targets
+   *  normally once they land. */
+  public scatter(now: number, events: GameEffectEvent[]): void {
+    for (const parrot of this.parrots) {
+      if (parrot.state === 'dead') continue;
+      let next = Math.floor(Math.random() * this.perches.length);
+      if (next === parrot.perchIdx) next = (next + 7) % this.perches.length;
+      this.startFlight(parrot, next);
+      parrot.squawkUntil = now + 900;
+      events.push({
+        type: 'parrot_squawk',
+        parrotId: parrot.id,
+        targetId: '',
+        x: round2(parrot.x),
+        y: round2(parrot.y),
+        z: round2(parrot.z),
+      });
+    }
+  }
+
   /** Live parrots as projectile/knife/blast targets. */
   public getTargets(): Array<{ id: string; x: number; y: number; z: number; colorIdx: number }> {
     return this.parrots

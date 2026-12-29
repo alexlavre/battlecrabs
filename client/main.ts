@@ -474,7 +474,7 @@ function renderHud(data: HudUpdateData): void {
   concussionOverlay.style.opacity = conc > 0.01 ? conc.toFixed(2) : '0';
   concussionBadge.classList.toggle('hidden', conc <= 0.01);
   if (conc > 0.01) {
-    concussionBadge.textContent = `🥥 CONCUSSED · ${(data.concussionRemainingMs / 1000).toFixed(1)}s`;
+    concussionBadge.textContent = `💥 CONCUSSED · ${(data.concussionRemainingMs / 1000).toFixed(1)}s`;
   }
 
   if (self.alive && (hpRatio < 0.85 || conc > 0.01)) {

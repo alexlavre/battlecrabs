@@ -15,6 +15,7 @@ import type {
   RoundState,
   SelfPlayerState,
   SmokeCloudSnapshot,
+  VolcanoSnapshot,
   ServerMessage,
   ShotgunPickupSnapshot,
 } from '../../shared/protocol';
@@ -108,6 +109,21 @@ export class BattleCrabsEngine {
   private tauntBubbles: Map<string, { text: string; until: number }> = new Map();
   private lastParrotFeedAt = 0;
   private krakenVisuals: KrakenVisual[] = [];
+  // Volcano event: snapshot state + pooled rock/marker visuals.
+  private volcanoState: VolcanoSnapshot = { phase: 'idle', phaseRatio: 0, rocks: [] };
+  private readonly volcanoRockVisuals: Map<string, {
+    rock: THREE.Group;
+    marker: THREE.Group;
+    discMat: THREE.MeshBasicMaterial;
+    ringMat: THREE.MeshBasicMaterial;
+    innerRing: THREE.Mesh;
+    targetX: number;
+    targetZ: number;
+    impactInMs: number;
+    flightRatio: number;
+    lastTrailAt: number;
+    lastWhistleAt: number;
+  }> = new Map();
   private pendingKraken: KrakenVisual | null = null;
   private shotgunVisual: {
     id: string;
@@ -1108,6 +1124,7 @@ export class BattleCrabsEngine {
         this.syncCoconutPickup(msg.coconutPickup ?? null);
         this.syncProjectiles(msg.projectiles ?? []);
         this.syncSmokeClouds(msg.smokeClouds ?? []);
+        this.syncVolcano(msg.volcano ?? { phase: 'idle', phaseRatio: 0, rocks: [] });
         this.emitHud();
         break;
       }
@@ -1396,6 +1413,138 @@ export class BattleCrabsEngine {
     }
   }
 
+  /** Volcano snapshot sync: lava rocks + red impact markers. */
+  private syncVolcano(snap: VolcanoSnapshot): void {
+    this.volcanoState = snap;
+    const active = new Set<string>();
+    for (const r of snap.rocks) {
+      active.add(r.id);
+      let entry = this.volcanoRockVisuals.get(r.id);
+      if (!entry) {
+        // Lava rock: dark basalt chunk with glowing cracks.
+        const rock = new THREE.Group();
+        const body = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(0.85, 0),
+          new THREE.MeshStandardMaterial({ color: 0x2e2622, roughness: 0.95, flatShading: true })
+        );
+        rock.add(body);
+        const crackMat = new THREE.MeshBasicMaterial({ color: 0xff7a1e });
+        for (let i = 0; i < 5; i++) {
+          const crack = new THREE.Mesh(new THREE.SphereGeometry(0.16 + (i % 3) * 0.07, 6, 5), crackMat);
+          const a = (i / 5) * Math.PI * 2;
+          crack.position.set(Math.cos(a) * 0.72, Math.sin(i * 2.4) * 0.45, Math.sin(a) * 0.72);
+          rock.add(crack);
+        }
+        this.env.scene.add(rock);
+        // Red impact marker: translucent blast disc + outer ring +
+        // shrinking inner ring that closes as impact approaches.
+        const marker = new THREE.Group();
+        const discMat = new THREE.MeshBasicMaterial({
+          color: 0xff2a1a, transparent: true, opacity: 0.16,
+          depthWrite: false, side: THREE.DoubleSide,
+        });
+        const disc = new THREE.Mesh(
+          new THREE.CircleGeometry(GAME_CONSTANTS.VOLCANO_BLAST_RADIUS, 36), discMat
+        );
+        disc.rotation.x = -Math.PI / 2;
+        marker.add(disc);
+        const ringMat = new THREE.MeshBasicMaterial({
+          color: 0xff3b26, transparent: true, opacity: 0.85,
+          depthWrite: false, side: THREE.DoubleSide,
+        });
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(
+            GAME_CONSTANTS.VOLCANO_BLAST_RADIUS - 0.32,
+            GAME_CONSTANTS.VOLCANO_BLAST_RADIUS, 40
+          ),
+          ringMat
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.03;
+        marker.add(ring);
+        const innerRing = new THREE.Mesh(
+          new THREE.RingGeometry(0.86, 1.0, 36),
+          new THREE.MeshBasicMaterial({
+            color: 0xffd23e, transparent: true, opacity: 0.95,
+            depthWrite: false, side: THREE.DoubleSide,
+          })
+        );
+        innerRing.rotation.x = -Math.PI / 2;
+        innerRing.position.y = 0.06;
+        marker.add(innerRing);
+        // Direct-hit core marker.
+        const core = new THREE.Mesh(
+          new THREE.CircleGeometry(GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS, 24),
+          new THREE.MeshBasicMaterial({
+            color: 0xff1a08, transparent: true, opacity: 0.4,
+            depthWrite: false, side: THREE.DoubleSide,
+          })
+        );
+        core.rotation.x = -Math.PI / 2;
+        core.position.y = 0.045;
+        marker.add(core);
+        marker.position.set(r.targetX, getTerrainHeight(r.targetX, r.targetZ) + 0.09, r.targetZ);
+        marker.renderOrder = 3;
+        this.env.scene.add(marker);
+        entry = {
+          rock, marker, discMat, ringMat, innerRing,
+          targetX: r.targetX, targetZ: r.targetZ,
+          impactInMs: r.impactInMs, flightRatio: r.flightRatio,
+          lastTrailAt: 0, lastWhistleAt: 0,
+        };
+        this.volcanoRockVisuals.set(r.id, entry);
+      }
+      entry.rock.position.set(r.x, r.y, r.z);
+      entry.targetX = r.targetX;
+      entry.targetZ = r.targetZ;
+      entry.impactInMs = r.impactInMs;
+      entry.flightRatio = r.flightRatio;
+      entry.marker.position.set(
+        r.targetX, getTerrainHeight(r.targetX, r.targetZ) + 0.09, r.targetZ
+      );
+    }
+    for (const [id, entry] of this.volcanoRockVisuals) {
+      if (!active.has(id)) {
+        this.env.scene.remove(entry.rock);
+        this.env.scene.remove(entry.marker);
+        this.volcanoRockVisuals.delete(id);
+      }
+    }
+  }
+
+  /** Per-frame volcano visuals: rock spin/trail, marker pulse, whistle. */
+  private updateVolcanoVisuals(now: number, timeSec: number): void {
+    for (const entry of this.volcanoRockVisuals.values()) {
+      entry.rock.rotation.x += 0.09;
+      entry.rock.rotation.z += 0.07;
+      const urgency = entry.flightRatio;
+      entry.discMat.opacity = 0.13 + urgency * 0.17 + Math.sin(timeSec * (4 + urgency * 9)) * 0.045;
+      entry.ringMat.opacity = 0.65 + urgency * 0.35;
+      // Inner ring shrinks from blast radius to the direct core.
+      const innerScale =
+        GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS +
+        (1 - urgency) * (GAME_CONSTANTS.VOLCANO_BLAST_RADIUS - GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS);
+      entry.innerRing.scale.setScalar(Math.max(0.2, innerScale));
+      if (now - entry.lastTrailAt > 55) {
+        entry.lastTrailAt = now;
+        this.particles.spawnLavaTrail(
+          entry.rock.position.x, entry.rock.position.y, entry.rock.position.z
+        );
+      }
+      // Whistle as the rock closes in, louder near its target.
+      const d = this.joined
+        ? Math.hypot(entry.targetX - this.px, entry.targetZ - this.pz)
+        : 99;
+      if (
+        entry.impactInMs < 1500 && d < 48 &&
+        now - entry.lastWhistleAt > 650
+      ) {
+        entry.lastWhistleAt = now;
+        this.sound.playVolcanoWhistle(Math.max(0.12, 1 - d / 48), urgency);
+      }
+    }
+  }
+
   private handleEffectEvent(ev: GameEffectEvent): void {
     const distToPlayer = (x: number, z: number) =>
       this.joined ? Math.hypot(x - this.px, z - this.pz) : 20;
@@ -1581,6 +1730,8 @@ export class BattleCrabsEngine {
             ? 'coconut bomb'
             : ev.weapon === 'kraken'
             ? 'the Kraken'
+            : ev.weapon === 'volcano'
+            ? 'the volcano'
             : 'diving seagull';
         if (ev.victimIsPlayer) {
           this.callbacks.onFeedEvent(
@@ -1957,6 +2108,64 @@ export class BattleCrabsEngine {
         if (ev.targetId === this.playerId && performance.now() - this.lastParrotFeedAt > 6000) {
           this.lastParrotFeedAt = performance.now();
           this.callbacks.onFeedEvent('🦜 A parrot is snitching on your exposed gun! Bury it [E]!', 'info');
+        }
+        break;
+      }
+
+      case 'volcano_warning': {
+        this.sound.playVolcanoRumble(1);
+        this.camShake = Math.min(0.55, this.camShake + 0.32);
+        this.callbacks.onBigBanner(
+          '🌋 THE VOLCANO AWAKENS',
+          'Lava rocks incoming — watch the red markers and MOVE!',
+          'danger'
+        );
+        this.callbacks.onFeedEvent('🌋 The offshore volcano is rumbling…', 'info');
+        break;
+      }
+
+      case 'volcano_eruption': {
+        this.particles.spawnVolcanoEruption(ev.x, ev.y, ev.z);
+        this.sound.playVolcanoEruption(1);
+        this.camShake = Math.min(0.8, this.camShake + 0.5);
+        this.callbacks.onBigBanner(
+          '🌋 ERUPTION!',
+          `${ev.rockCount} lava rocks inbound — direct hit = instant death, burrow [Q] to hide!`,
+          'danger'
+        );
+        break;
+      }
+
+      case 'volcano_impact': {
+        this.particles.spawnVolcanoImpact(ev.x, ev.y, ev.z, ev.radius);
+        const d = distToPlayer(ev.x, ev.z);
+        this.sound.playExplosion(Math.max(0.12, 1 - d / 85));
+        if (d < ev.radius + 15) {
+          const shakePower = 1.15 * Math.pow(1 - d / (ev.radius + 15), 1.4);
+          this.camShake = Math.min(1.15, this.camShake + shakePower);
+        }
+        // Concussion + knockback for survivors, like a coconut blast.
+        if (this.selfState?.alive && (this.selfState.burrowRemainingMs ?? 0) <= 0) {
+          // Scale into concussionIntensity's coconut-radius curve.
+          let peak = concussionIntensity(d * (GAME_CONSTANTS.CONCUSSION_RADIUS / ev.concussionRadius));
+          const rollingNow = performance.now() < this.rollEndTime;
+          if (rollingNow && d > GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS) peak *= 0.5;
+          if (peak > 0.04) {
+            const nowMs = performance.now();
+            this.concussionPeak = Math.max(this.currentConcussion(nowMs), peak);
+            this.concussionStartedAt = nowMs;
+            this.sound.playConcussionRing(peak);
+            this.sound.setConcussionMuffle(peak);
+            this.concussionMuffleApplied = peak;
+            this.emitHud();
+          }
+          if (d < ev.radius && d > 0.01) {
+            const power = GAME_CONSTANTS.VOLCANO_KNOCKBACK * (1 - d / ev.radius);
+            this.knockVx += ((this.px - ev.x) / d) * power;
+            this.knockVz += ((this.pz - ev.z) / d) * power;
+            this.vy = Math.max(this.vy, 6 * (1 - d / ev.radius));
+            this.grounded = false;
+          }
         }
         break;
       }
@@ -2416,7 +2625,14 @@ export class BattleCrabsEngine {
 
     // Update sky, ocean waves, clouds, ambient seagulls, palm breeze, pirate flag & rustling cover bushes
     this.env.update(timeSec, dt);
-    this.island.update(timeSec, this.joined ? this.px : undefined, this.joined ? this.pz : undefined);
+    const volcanoIntensity =
+      this.volcanoState.phase === 'erupting'
+        ? Math.max(0.55, this.volcanoState.phaseRatio)
+        : this.volcanoState.phase === 'warning'
+          ? 0.25 + this.volcanoState.phaseRatio * 0.75
+          : 0;
+    this.island.update(timeSec, this.joined ? this.px : undefined, this.joined ? this.pz : undefined, volcanoIntensity);
+    this.updateVolcanoVisuals(now, timeSec);
 
     // Update diving predator seagulls & compute directional screen-border warning if one targets us!
     let threatGull: PredatorSeagullVisual | null = null;
