@@ -276,6 +276,44 @@ export class SoundManager {
     osc.stop(now + 0.035);
   }
 
+  /** Dice roll on the join screen: rattling clicks settling into a pop. */
+  public playDiceRoll(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Rattle: short noise clicks, spacing widens as the die settles.
+    const ticks = [0, 0.055, 0.12, 0.195, 0.285, 0.39];
+    ticks.forEach((offset, i) => {
+      if (!this.ctx || !this.noiseBuffer) return;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.playbackRate.value = 1.6 - i * 0.12;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 2400 - i * 220;
+      filter.Q.value = 2.2;
+      const g = this.ctx.createGain();
+      const t = now + offset;
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.045);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(this.ctx.destination);
+      src.start(t, Math.random() * 0.5, 0.06);
+    });
+    // Settle pop.
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(620, now + 0.46);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 0.54);
+    g.gain.setValueAtTime(0.12, now + 0.46);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+    osc.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(now + 0.46);
+    osc.stop(now + 0.6);
+  }
+
   public playReloadClick(done = false): void {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

@@ -1,11 +1,13 @@
 import './style.css';
 import { HATS, SHELL_COLORS } from '../shared/constants';
 import { BattleCrabsEngine, type HudUpdateData } from './game/engine';
+import { randomCrabName } from './nameGenerator';
 
 const container = document.getElementById('game-container')!;
 const joinScreen = document.getElementById('join-screen')!;
 const joinForm = document.getElementById('join-form') as HTMLFormElement;
 const nicknameInput = document.getElementById('nickname-input') as HTMLInputElement;
+const diceBtn = document.getElementById('dice-btn') as HTMLButtonElement;
 const lobbyStatusPill = document.getElementById('lobby-status-pill')!;
 
 const hud = document.getElementById('hud')!;
@@ -189,7 +191,17 @@ function renderCosmeticsPicker(): void {
 }
 renderCosmeticsPicker();
 const savedName = localStorage.getItem(LS.name);
-if (savedName) nicknameInput.value = savedName;
+if (savedName) {
+  nicknameInput.value = savedName;
+} else {
+  // No remembered nickname: pre-roll a funny one so joining is one click.
+  // The dice button rerolls; typing over it always wins.
+  nicknameInput.value = randomCrabName();
+}
+
+// Names currently on the island (from the leaderboard), so a dice roll
+// avoids duplicating someone already playing when we know about them.
+let knownPlayerNames = new Set<string>();
 
 const engine = new BattleCrabsEngine(container, {
   onHudUpdate: (data) => renderHud(data),
@@ -278,8 +290,65 @@ const engine = new BattleCrabsEngine(container, {
   },
 });
 
+// ---- Dice: random funny crab name --------------------------------------
+let diceRollTimer: number | null = null;
+let diceFinalName: string | null = null;
+
+function settleDiceRoll(): void {
+  if (diceRollTimer !== null) {
+    clearInterval(diceRollTimer);
+    diceRollTimer = null;
+  }
+  if (diceFinalName) nicknameInput.value = diceFinalName;
+  diceFinalName = null;
+  diceBtn.classList.remove('rolling');
+  nicknameInput.classList.remove('rolling');
+}
+
+diceBtn.addEventListener('click', () => {
+  engine.sound.unlock();
+  engine.sound.playDiceRoll();
+  const finalName = randomCrabName(knownPlayerNames);
+  diceFinalName = finalName;
+  // Restart the spin animation even on rapid re-clicks.
+  diceBtn.classList.remove('rolling');
+  void diceBtn.offsetWidth;
+  diceBtn.classList.add('rolling');
+  nicknameInput.classList.add('rolling');
+  if (diceRollTimer !== null) clearInterval(diceRollTimer);
+  // Cycle candidate names quickly, slowing into the settle.
+  let ticks = 0;
+  const totalTicks = 9;
+  const cycle = () => {
+    ticks++;
+    if (ticks >= totalTicks) {
+      settleDiceRoll();
+      nicknameInput.focus();
+      nicknameInput.select();
+      return;
+    }
+    nicknameInput.value = randomCrabName(knownPlayerNames);
+    if (diceRollTimer !== null) clearInterval(diceRollTimer);
+    diceRollTimer = window.setInterval(cycle, 45 + ticks * 14);
+  };
+  nicknameInput.value = randomCrabName(knownPlayerNames);
+  diceRollTimer = window.setInterval(cycle, 55);
+});
+
+// Typing over a rolling name cancels the roll; the typed text wins.
+nicknameInput.addEventListener('input', () => {
+  if (diceRollTimer !== null) {
+    clearInterval(diceRollTimer);
+    diceRollTimer = null;
+    diceFinalName = null;
+    diceBtn.classList.remove('rolling');
+    nicknameInput.classList.remove('rolling');
+  }
+});
+
 joinForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  settleDiceRoll();
   const name = nicknameInput.value.trim() || `Crab${Math.floor(100 + Math.random() * 899)}`;
   localStorage.setItem(LS.name, name);
   lastSeenScore = 0;
@@ -359,6 +428,7 @@ function renderHud(data: HudUpdateData): void {
   }
 
   // Slim Leaderboard
+  knownPlayerNames = new Set(data.leaderboard.map((entry) => entry.name));
   if (data.leaderboard.length === 0) {
     leaderboardList.innerHTML = `<div class="lb-row"><span>—</span><span class="lb-name">Empty</span><span>0</span></div>`;
   } else {
