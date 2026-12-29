@@ -156,6 +156,50 @@ const goldMat = createStylizedMaterial(0xf0bd42, {
 const blackMat = createStylizedMaterial(0x17181c, { roughness: 0.4 });
 const partyMat = createStylizedMaterial(0xff5a8a, { roughness: 0.6 });
 const haloMat = new THREE.MeshBasicMaterial({ color: 0xffe98a });
+const devilHornMat = createStylizedMaterial(0x200707, {
+  roughness: 0.26,
+  metalness: 0.35,
+  emissive: 0xc9160a,
+  emissiveIntensity: 0.95,
+});
+const devilEyeGlowMat = new THREE.MeshBasicMaterial({ color: 0xff3b1f });
+const devilAuraMat = new THREE.MeshBasicMaterial({
+  color: 0xff2614,
+  transparent: true,
+  opacity: 0.52,
+  side: THREE.DoubleSide,
+  depthWrite: false,
+});
+const devilAuraGeo = new THREE.RingGeometry(0.95, 1.35, 24);
+devilAuraGeo.rotateX(-Math.PI / 2);
+
+function buildDevilHorns(): THREE.Group {
+  const g = new THREE.Group();
+  for (const side of [-1, 1]) {
+    const hornBase = new THREE.Group();
+    hornBase.position.set(side * 0.36, 0.36, 0.06);
+    hornBase.rotation.z = -side * 0.42;
+    hornBase.rotation.x = -0.18;
+
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 0.36, 7), devilHornMat);
+    lower.position.y = 0.16;
+    hornBase.add(lower);
+
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.068, 0.42, 7), devilHornMat);
+    tip.position.set(-side * 0.07, 0.46, -0.05);
+    tip.rotation.z = side * 0.52;
+    tip.rotation.x = -0.22;
+    hornBase.add(tip);
+
+    g.add(hornBase);
+
+    // Glowing fiery devil eye orbs right over the eyestalks
+    const eyeGlow = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 6), devilEyeGlowMat);
+    eyeGlow.position.set(side * 0.33, 0.52, 0.58);
+    g.add(eyeGlow);
+  }
+  return g;
+}
 
 function buildCrown(): THREE.Group {
   const g = new THREE.Group();
@@ -285,9 +329,12 @@ export class CrabVisual {
   public buryProgress = 0;
   public smokeBuffed = false;
   public isGolden = false;
+  public isDevil = false;
   private ownShellMat: THREE.MeshStandardMaterial;
   private hatGroup: THREE.Group | null = null;
   private crownGroup: THREE.Group | null = null;
+  private devilHornsGroup: THREE.Group | null = null;
+  private devilAuraRing: THREE.Mesh | null = null;
   private cosmeticsKey = '';
   private wantedSprite: THREE.Sprite | null = null;
   private wantedKey = '';
@@ -489,20 +536,34 @@ export class CrabVisual {
   }
 
 
-  /** Shell color + hat from unlocks; King/golden gold overrides both. */
-  public setCosmetics(shellIdx: number, hatIdx: number, isKing: boolean, isGolden: boolean): void {
+  /** Shell color + hat from unlocks; Devil / King / golden overrides shell & headgear. */
+  public setCosmetics(
+    shellIdx: number,
+    hatIdx: number,
+    isKing: boolean,
+    isGolden: boolean,
+    isDevil = false
+  ): void {
     this.isGolden = isGolden;
-    const key = `${shellIdx}|${hatIdx}|${isKing ? 1 : 0}|${isGolden ? 1 : 0}`;
+    this.isDevil = isDevil;
+    const key = `${shellIdx}|${hatIdx}|${isKing ? 1 : 0}|${isGolden ? 1 : 0}|${isDevil ? 1 : 0}`;
     if (key === this.cosmeticsKey) return;
     this.cosmeticsKey = key;
-    const gold = isKing || isGolden;
-    const color = gold
-      ? 0xffc93c
-      : SHELL_COLORS[Math.max(0, Math.min(SHELL_COLORS.length - 1, shellIdx))].color;
-    this.ownShellMat.color.setHex(color);
-    this.ownShellMat.emissive.setHex(gold ? 0x6b4a08 : 0x000000);
-    this.ownShellMat.emissiveIntensity = gold ? 0.55 : 0;
-    this.ownShellMat.metalness = gold ? 0.55 : 0.1;
+    const gold = (isKing || isGolden) && !isDevil;
+    if (isDevil) {
+      this.ownShellMat.color.setHex(0x2a0707);
+      this.ownShellMat.emissive.setHex(0xe01c0b);
+      this.ownShellMat.emissiveIntensity = 1.45;
+      this.ownShellMat.metalness = 0.42;
+    } else {
+      const color = gold
+        ? 0xffc93c
+        : SHELL_COLORS[Math.max(0, Math.min(SHELL_COLORS.length - 1, shellIdx))].color;
+      this.ownShellMat.color.setHex(color);
+      this.ownShellMat.emissive.setHex(gold ? 0x6b4a08 : 0x000000);
+      this.ownShellMat.emissiveIntensity = gold ? 0.55 : 0;
+      this.ownShellMat.metalness = gold ? 0.55 : 0.1;
+    }
 
     if (this.hatGroup) {
       this.bodyPivot.remove(this.hatGroup);
@@ -512,7 +573,23 @@ export class CrabVisual {
       this.bodyPivot.remove(this.crownGroup);
       this.crownGroup = null;
     }
-    if (isKing) {
+    if (this.devilHornsGroup) {
+      this.bodyPivot.remove(this.devilHornsGroup);
+      this.devilHornsGroup = null;
+    }
+    if (this.devilAuraRing) {
+      this.root.remove(this.devilAuraRing);
+      this.devilAuraRing = null;
+    }
+
+    if (isDevil) {
+      this.devilHornsGroup = buildDevilHorns();
+      this.bodyPivot.add(this.devilHornsGroup);
+      this.devilAuraRing = new THREE.Mesh(devilAuraGeo, devilAuraMat);
+      this.devilAuraRing.position.y = 0.06;
+      this.devilAuraRing.renderOrder = 3;
+      this.root.add(this.devilAuraRing);
+    } else if (isKing) {
       this.crownGroup = buildCrown();
       this.crownGroup.position.set(0, 0.62, 0.08);
       this.crownGroup.rotation.x = -0.1;
@@ -527,11 +604,11 @@ export class CrabVisual {
   }
 
   /**
-   * Wanted nameplate: name + stars above the crab. At 3+ stars it renders
-   * through walls (depthTest off) so the hunted leader cannot hide.
+   * Wanted / Devil nameplate: name + stars (or DEVIL HUNT beacon) above the crab.
+   * Devil Crabs and 3+ star wanted crabs render through walls (depthTest off) so they are easy to spot!
    */
-  public setWanted(stars: number, name: string): void {
-    const key = stars > 0 ? `${stars}|${name}` : '';
+  public setWanted(stars: number, name: string, isDevil = false): void {
+    const key = isDevil ? `DEVIL|${stars}|${name}` : stars > 0 ? `${stars}|${name}` : '';
     if (key === this.wantedKey) return;
     this.wantedKey = key;
     if (!key) {
@@ -539,30 +616,37 @@ export class CrabVisual {
       return;
     }
     const canvas = document.createElement('canvas');
-    canvas.width = 420;
-    canvas.height = 110;
+    canvas.width = 440;
+    canvas.height = 116;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = 'rgba(20,14,10,0.82)';
-    roundRect(ctx, 30, 8, 360, 92, 22);
+    ctx.fillStyle = isDevil ? 'rgba(54, 8, 8, 0.9)' : 'rgba(20,14,10,0.82)';
+    roundRect(ctx, 20, 8, 400, 98, 22);
     ctx.fill();
-    ctx.strokeStyle = stars >= 3 ? '#ff4747' : '#f6c445';
-    ctx.lineWidth = 4;
-    roundRect(ctx, 30, 8, 360, 92, 22);
+    ctx.strokeStyle = isDevil ? '#ff3824' : stars >= 3 ? '#ff4747' : '#f6c445';
+    ctx.lineWidth = isDevil ? 6 : 4;
+    roundRect(ctx, 20, 8, 400, 98, 22);
     ctx.stroke();
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd94a';
-    ctx.font = 'bold 34px "Nunito", sans-serif';
-    ctx.fillText('★'.repeat(stars) + '☆'.repeat(5 - stars), 210, 48);
+    if (isDevil) {
+      ctx.fillStyle = '#ff6b4a';
+      ctx.font = 'bold 31px "Nunito", sans-serif';
+      ctx.fillText('😈 DEVIL · HUNT +5', 220, 48);
+    } else {
+      ctx.fillStyle = '#ffd94a';
+      ctx.font = 'bold 34px "Nunito", sans-serif';
+      ctx.fillText('★'.repeat(stars) + '☆'.repeat(5 - stars), 220, 48);
+    }
     ctx.fillStyle = '#faf5ea';
     ctx.font = 'bold 30px "Nunito", sans-serif';
-    ctx.fillText(name.slice(0, 16), 210, 88);
+    ctx.fillText(name.slice(0, 16), 220, 90);
     const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
     if (!this.wantedSprite) {
       this.wantedSprite = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })
       );
-      this.wantedSprite.scale.set(3.1, 0.81, 1);
-      this.wantedSprite.position.set(0, 2.75, 0);
+      this.wantedSprite.scale.set(3.25, 0.85, 1);
+      this.wantedSprite.position.set(0, 2.78, 0);
       this.root.add(this.wantedSprite);
     } else {
       const mat = this.wantedSprite.material as THREE.SpriteMaterial;
@@ -571,8 +655,9 @@ export class CrabVisual {
       mat.needsUpdate = true;
     }
     const mat = this.wantedSprite.material as THREE.SpriteMaterial;
-    mat.depthTest = stars < GAME_CONSTANTS.WANTED_NAMEPLATE_THROUGH_WALLS_STARS;
-    this.wantedSprite.renderOrder = mat.depthTest ? 12 : 30;
+    const throughWalls = isDevil || stars >= GAME_CONSTANTS.WANTED_NAMEPLATE_THROUGH_WALLS_STARS;
+    mat.depthTest = !throughWalls;
+    this.wantedSprite.renderOrder = throughWalls ? 32 : 12;
     this.wantedSprite.visible = true;
   }
 
@@ -772,6 +857,14 @@ export class CrabVisual {
     this.groundShadow.position.y = -heightAboveGround / this.scale + 0.04;
     const shadowScale = Math.max(0.45, 1 - heightAboveGround * 0.16);
     this.groundShadow.scale.setScalar(shadowScale);
+
+    // Pulsing crimson aura ring for Devil Crabs
+    if (this.devilAuraRing) {
+      this.devilAuraRing.visible = this.burrowDepth < 0.65;
+      this.devilAuraRing.position.y = -heightAboveGround / this.scale + 0.06;
+      const pulse = 1 + Math.sin(time * 6.5) * 0.14;
+      this.devilAuraRing.scale.setScalar(pulse);
+    }
 
     // Smoothly dive underground into sand when burrowed, and burst back up when surfacing!
     const targetBurrow = this.state === 'burrowed' ? 1 : 0;

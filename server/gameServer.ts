@@ -4,6 +4,7 @@ import type { MutatorId } from '../shared/constants.js';
 import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
   AmmoBoxWire,
+  AnimalWire,
   CigarettePackWire,
   ClientMessage,
   CrabActionState,
@@ -29,6 +30,7 @@ import {
   resolveWorldBoundsAndCollisions,
 } from '../shared/worldData.js';
 import { NpcManager } from './npcManager.js';
+import { ANIMAL_DEFS, WildlifeManager } from './wildlifeManager.js';
 
 interface PlayerEntity {
   id: string;
@@ -98,6 +100,7 @@ interface PlayerEntity {
   headshotStreak: number;
   wantedHeat: number; // float stars; decays over time
   lastWantedScreamAt: number;
+  karma: number; // starts at KARMA_START; < KARMA_DEVIL_THRESHOLD => Devil Crab
   waterSince: number | null; // kraken easter egg: continuous time in water
   krakenThresholdMs: number; // rolled in [2s,5s] on each water entry
   krakenCooldownUntil: number;
@@ -277,6 +280,7 @@ export function regenProfile(
 
 export class GameServer {
   private npcManager: NpcManager;
+  private wildlifeManager: WildlifeManager;
   private clients: Map<WebSocket, PlayerEntity> = new Map();
   private playersById: Map<string, PlayerEntity> = new Map();
   private seagulls: PredatorSeagull[] = [];
@@ -319,6 +323,7 @@ export class GameServer {
 
   constructor() {
     this.npcManager = new NpcManager(GAME_CONSTANTS.NPC_COUNT);
+    this.wildlifeManager = new WildlifeManager();
     this.initAmmoBoxes();
     this.spawnShotgunPickup();
     this.spawnCoconutPickup();
@@ -360,6 +365,7 @@ export class GameServer {
       smokeStartAt: null, burrowUntil: 0, smokeBuffUntil: 0,
       score: 0, scoreReachedAt: 0, playerKills: 0, npcKills: 0,
       streak: 0, streakExpiresAt: 0, headshotStreak: 0, wantedHeat: 0,
+      karma: GAME_CONSTANTS.KARMA_START,
       emptyPistolHideAt: 0,
     } as unknown as PlayerEntity;
     const now = Date.now();
@@ -532,6 +538,7 @@ export class GameServer {
       headshotStreak: 0,
       wantedHeat: 0,
       lastWantedScreamAt: 0,
+      karma: GAME_CONSTANTS.KARMA_START,
       waterSince: null,
       krakenThresholdMs: GAME_CONSTANTS.KRAKEN_WATER_MAX_MS,
       krakenCooldownUntil: 0,
@@ -880,6 +887,67 @@ export class GameServer {
     return player.alive && now < player.smokeBuffUntil;
   }
 
+  private isDevil(player: PlayerEntity): boolean {
+    return player.karma < GAME_CONSTANTS.KARMA_DEVIL_THRESHOLD;
+  }
+
+  private damageAnimal(
+    attacker: PlayerEntity,
+    animalId: string,
+    dmg: number,
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'coconut',
+    dx: number,
+    dy: number,
+    dz: number,
+    now: number
+  ): void {
+    const res = this.wildlifeManager.damage(animalId, dmg, now);
+    if (!res) return;
+    this.pendingEvents.push({
+      type: 'hit',
+      victimId: res.animal.id,
+      victimIsPlayer: false,
+      attackerId: attacker.id,
+      weapon,
+      damage: dmg,
+      hpRemaining: Math.round(res.animal.hp),
+      x: round2(res.animal.x),
+      y: round2(res.animal.y),
+      z: round2(res.animal.z),
+      dirX: round2(dx),
+      dirY: round2(dy),
+      dirZ: round2(dz),
+    });
+    if (res.killed) {
+      const wasDevil = this.isDevil(attacker);
+      attacker.karma = Math.max(0, attacker.karma - 1);
+      this.pendingEvents.push({
+        type: 'animal_kill',
+        animalId: res.animal.id,
+        kind: res.animal.kind,
+        killerId: attacker.id,
+        killerName: attacker.name,
+        karma: attacker.karma,
+        x: round2(res.animal.x),
+        y: round2(res.animal.y),
+        z: round2(res.animal.z),
+        dirX: round2(dx),
+        dirZ: round2(dz),
+      });
+      if (!wasDevil && this.isDevil(attacker)) {
+        attacker.wantedHeat = Math.max(attacker.wantedHeat, 3);
+        this.pendingEvents.push({
+          type: 'devil',
+          crabId: attacker.id,
+          name: attacker.name,
+          devil: true,
+          x: round2(attacker.x),
+          z: round2(attacker.z),
+        });
+      }
+    }
+  }
+
   /** Getting hurt (or dying) interrupts the smoke channel; the pack is kept. */
   private cancelSmokeChannel(player: PlayerEntity): void {
     if (player.smokeStartAt !== null) {
@@ -1127,6 +1195,7 @@ export class GameServer {
     });
     // NPCs inside the cloud panic and scatter.
     this.npcManager.triggerPanicNear(x, z, GAME_CONSTANTS.SMOKE_CLOUD_RADIUS, now);
+    this.wildlifeManager.scareNear(x, z, GAME_CONSTANTS.SMOKE_CLOUD_RADIUS);
     this.pendingEvents.push({
       type: 'smoke_cloud', x: round2(x), y: round2(y), z: round2(z),
       radius: GAME_CONSTANTS.SMOKE_CLOUD_RADIUS,
@@ -1137,6 +1206,7 @@ export class GameServer {
     const owner = this.playersById.get(pr.ownerId);
     const radius = GAME_CONSTANTS.COCONUT_RADIUS;
     this.npcManager.triggerStampede(pr.x, pr.z, radius + 9, now);
+    this.wildlifeManager.scareNear(pr.x, pr.z, radius + 9);
     this.pendingEvents.push({
       type: 'explosion', x: round2(pr.x), y: round2(pr.y), z: round2(pr.z),
       radius, knockDirX: 0, knockDirZ: 0, knockPower: 0,
@@ -1196,6 +1266,20 @@ export class GameServer {
           dirX: round2(dx * inv), dirY: 0.55, dirZ: round2(dz * inv),
         });
         if (golden) this.onGoldenKilled(now);
+      }
+    }
+
+    // Ambient wildlife caught in the blast (costs karma if killed!)
+    if (owner) {
+      for (const animal of this.wildlifeManager.animals.values()) {
+        if (!animal.alive) continue;
+        const dx = animal.x - pr.x;
+        const dz = animal.z - pr.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > radius) continue;
+        const dmg = coconutDamage(dist, false);
+        const inv = dist > 0.01 ? 1 / dist : 0;
+        this.damageAnimal(owner, animal.id, dmg, 'coconut', dx * inv, 0.55, dz * inv, now);
       }
     }
   }
@@ -1261,6 +1345,9 @@ export class GameServer {
 
     // Send nearby NPC crabs into 3-second chaotic panic mode!
     this.npcManager.triggerPanicNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_PISTOL, now);
+    if (shooter.id !== '__warmup__') {
+      this.wildlifeManager.scareNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_PISTOL);
+    }
 
     this.pendingEvents.push({
       type: 'shot',
@@ -1330,7 +1417,10 @@ export class GameServer {
     const damageMap = new Map<
       string,
       {
-        target: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string };
+        target:
+          | { type: 'player'; entity: PlayerEntity }
+          | { type: 'npc'; id: string }
+          | { type: 'animal'; id: string };
         dmg: number;
         zone: HitZone;
         headshot: boolean;
@@ -1408,6 +1498,9 @@ export class GameServer {
 
     // Louder blunderbuss shotgun blast panics an even wider crowd of nearby NPC crabs for 3s!
     this.npcManager.triggerPanicNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_SHOTGUN, now);
+    if (shooter.id !== '__warmup__') {
+      this.wildlifeManager.scareNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_SHOTGUN);
+    }
 
     this.pendingEvents.push({
       type: 'shot',
@@ -1444,7 +1537,11 @@ export class GameServer {
     toX: number;
     toY: number;
     toZ: number;
-    hitTarget: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string } | null;
+    hitTarget:
+      | { type: 'player'; entity: PlayerEntity }
+      | { type: 'npc'; id: string }
+      | { type: 'animal'; id: string }
+      | null;
     zone: HitZone | null;
   } {
     let maxDist: number = range;
@@ -1490,8 +1587,11 @@ export class GameServer {
     }
 
     let closestT = maxDist;
-    let hitTarget: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string } | null =
-      null;
+    let hitTarget:
+      | { type: 'player'; entity: PlayerEntity }
+      | { type: 'npc'; id: string }
+      | { type: 'animal'; id: string }
+      | null = null;
     let hitZone: HitZone | null = null;
 
     // Hit zones approximated with sub-spheres in crab-local space (forward
@@ -1569,6 +1669,22 @@ export class GameServer {
       }
     }
 
+    if (shooterId !== '__warmup__') {
+      for (const a of this.wildlifeManager.animals.values()) {
+        if (!a.alive) continue;
+        const def = ANIMAL_DEFS[a.kind];
+        const t = intersectRaySphere(
+          ox, oy, oz, dx, dy, dz,
+          a.x, a.y + def.hitHeight, a.z, def.hitRadius
+        );
+        if (t !== null && t > 0.2 && t < closestT) {
+          closestT = t;
+          hitTarget = { type: 'animal', id: a.id };
+          hitZone = 'body';
+        }
+      }
+    }
+
     return {
       toX: ox + dx * closestT,
       toY: oy + dy * closestT,
@@ -1580,7 +1696,10 @@ export class GameServer {
 
   private applyProjectileDamage(
     shooter: PlayerEntity,
-    hitTarget: { type: 'player'; entity: PlayerEntity } | { type: 'npc'; id: string },
+    hitTarget:
+      | { type: 'player'; entity: PlayerEntity }
+      | { type: 'npc'; id: string }
+      | { type: 'animal'; id: string },
     dmg: number,
     weapon: 'pistol' | 'shotgun',
     dx: number,
@@ -1595,6 +1714,8 @@ export class GameServer {
         hitTarget.entity, dmg, shooter.id, shooter.name, weapon, dx, dy, dz, now, shooter,
         zone, headshot
       );
+    } else if (hitTarget.type === 'animal') {
+      this.damageAnimal(shooter, hitTarget.id, dmg, weapon, dx, dy, dz, now);
     } else {
       const res = this.npcManager.damageNpc(hitTarget.id, dmg, now, shooter.x, shooter.z);
       if (res) {
@@ -1676,6 +1797,7 @@ export class GameServer {
     let bestTarget:
       | { type: 'player'; entity: PlayerEntity }
       | { type: 'npc'; id: string }
+      | { type: 'animal'; id: string }
       | null = null;
 
     const layout = getWorldLayout();
@@ -1732,6 +1854,21 @@ export class GameServer {
       }
     }
 
+    if (!bestTarget) {
+      for (const animal of this.wildlifeManager.animals.values()) {
+        if (!animal.alive) continue;
+        const vx = animal.x - attacker.x;
+        const vz = animal.z - attacker.z;
+        const dist = Math.hypot(vx, vz);
+        if (dist > maxRange || Math.abs(animal.y - attacker.y) > 2.2) continue;
+        const dot = dist < 0.01 ? 1 : (vx * dx + vz * dz) / dist;
+        if (dot >= GAME_CONSTANTS.KNIFE_ARC_DOT && dist < bestDist) {
+          bestDist = dist;
+          bestTarget = { type: 'animal', id: animal.id };
+        }
+      }
+    }
+
     if (bestTarget) {
       // Knife deals 34 damage -> 3 hits to kill!
       const dmg = GAME_CONSTANTS.KNIFE_DAMAGE;
@@ -1748,6 +1885,8 @@ export class GameServer {
           now,
           attacker
         );
+      } else if (bestTarget.type === 'animal') {
+        this.damageAnimal(attacker, bestTarget.id, dmg, 'knife', dx, 0.25, dz, now);
       } else {
         const res = this.npcManager.damageNpc(bestTarget.id, dmg, now, attacker.x, attacker.z);
         if (res) {
@@ -1848,9 +1987,37 @@ export class GameServer {
       // resumes on respawn. See spawnPlayer.
       victim.streakPausedRemainingMs = Math.max(0, victim.streakExpiresAt - now);
       victim.streakExpiresAt = 0;
+      const wasDevil = this.isDevil(victim);
       const award = killerPlayer
         ? this.awardKill(killerPlayer, true, false, !!headshot, victim.x, victim.z, now)
         : null;
+
+      let totalPoints = award?.points;
+      if (wasDevil) {
+        victim.karma = GAME_CONSTANTS.KARMA_START;
+        let bounty = 0;
+        if (killerPlayer && killerPlayer.id !== victim.id) {
+          bounty = GAME_CONSTANTS.DEVIL_BOUNTY_POINTS * this.pointsMultiplier();
+          killerPlayer.score += bounty;
+          killerPlayer.scoreReachedAt = now;
+          killerPlayer.karma = Math.min(
+            GAME_CONSTANTS.KARMA_START,
+            killerPlayer.karma + GAME_CONSTANTS.DEVIL_SLAYER_KARMA
+          );
+          totalPoints = (totalPoints ?? 0) + bounty;
+        }
+        this.pendingEvents.push({
+          type: 'devil',
+          crabId: victim.id,
+          name: victim.name,
+          devil: false,
+          slayerId: attackerId,
+          slayerName: attackerName,
+          bounty: bounty || undefined,
+          x: round2(victim.x),
+          z: round2(victim.z),
+        });
+      }
 
       this.pendingEvents.push({
         type: 'kill',
@@ -1862,7 +2029,7 @@ export class GameServer {
         killerName: attackerName,
         weapon,
         headshot,
-        points: award?.points,
+        points: totalPoints,
         streak: award?.streak,
         x: round2(victim.x),
         y: round2(victim.y),
@@ -2038,14 +2205,20 @@ export class GameServer {
 
   private spawnPredatorSeagull(now: number): void {
     const alivePlayers = Array.from(this.playersById.values()).filter((p) => p.joined && p.alive);
+    const devilPlayers = alivePlayers.filter((pl) => this.isDevil(pl));
     const wantedPlayers = alivePlayers.filter((pl) => pl.wantedHeat >= 1);
+    const maxChance =
+      devilPlayers.length > 0
+        ? Math.max(GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX, 0.75)
+        : GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX;
     const playerChance = Math.min(
-      GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX,
+      maxChance,
       (this.mutator === 'seagull_storm'
         ? GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE * 2
         : GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE) +
         Math.max(0, alivePlayers.length - 1) *
-          GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_PER_EXTRA_PLAYER
+          GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_PER_EXTRA_PLAYER +
+        (devilPlayers.length > 0 ? GAME_CONSTANTS.DEVIL_SEAGULL_CHANCE_BONUS : 0)
     );
     const attackPlayer = alivePlayers.length > 0 && Math.random() < playerChance;
 
@@ -2056,9 +2229,13 @@ export class GameServer {
     let targetIsPlayer = false;
 
     if (attackPlayer) {
-      // Seagulls prefer wanted crabs: the island's justice system.
+      // Seagulls aggressively hunt Devil Crabs first, then wanted crabs.
       const pool =
-        wantedPlayers.length > 0 && Math.random() < 0.75 ? wantedPlayers : alivePlayers;
+        devilPlayers.length > 0 && Math.random() < GAME_CONSTANTS.DEVIL_SEAGULL_PREFERENCE
+          ? devilPlayers
+          : wantedPlayers.length > 0 && Math.random() < 0.75
+            ? wantedPlayers
+            : alivePlayers;
       const p = pool[Math.floor(Math.random() * pool.length)];
       targetId = p.id;
       targetX = p.x;
@@ -2168,6 +2345,7 @@ export class GameServer {
       player.streakExpiresAt = 0;
       player.streakPausedRemainingMs = 0;
       player.wantedHeat = 0;
+      player.karma = GAME_CONSTANTS.KARMA_START;
       this.spawnPlayer(player); // resets smoke bombs to 0 with everything else
     }
     const king = this.kingId ? this.playersById.get(this.kingId) : undefined;
@@ -2315,6 +2493,7 @@ export class GameServer {
       .filter((pl) => pl.joined && pl.alive)
       .map((pl) => ({ x: pl.x, z: pl.z }));
     this.npcManager.update(dt, now, playerPositions);
+    this.wildlifeManager.update(dt, now);
     this.updateRounds(now);
     this.updateGolden(now);
     this.updateProjectiles(dt, now);
@@ -2410,19 +2589,21 @@ export class GameServer {
             ? GAME_CONSTANTS.WANTED_DECAY_HIDDEN_MS_PER_STAR
             : GAME_CONSTANTS.WANTED_DECAY_MS_PER_STAR;
         player.wantedHeat = Math.max(0, player.wantedHeat - dt / (decayMs / 1000));
-        // Nearby NPCs point and scream at a wanted crab.
-        if (player.wantedHeat >= 2 && now - player.lastWantedScreamAt > 2600) {
-          player.lastWantedScreamAt = now;
-          for (const npc of this.npcManager.npcs.values()) {
-            if (npc.state === 'dead' || npc.golden) continue;
-            const dx = npc.x - player.x;
-            const dz = npc.z - player.z;
-            if (dx * dx + dz * dz < 15 * 15 && Math.random() < 0.5) {
-              npc.chatText = WANTED_SCREAMS[Math.floor(Math.random() * WANTED_SCREAMS.length)];
-              npc.chatUntil = now + 2000;
-              npc.rotY = Math.atan2(player.x - npc.x, player.z - npc.z);
-              break;
-            }
+      }
+      // Nearby NPCs point and scream at a wanted or Devil crab.
+      if ((player.wantedHeat >= 2 || this.isDevil(player)) && now - player.lastWantedScreamAt > 2600) {
+        player.lastWantedScreamAt = now;
+        for (const npc of this.npcManager.npcs.values()) {
+          if (npc.state === 'dead' || npc.golden) continue;
+          const dx = npc.x - player.x;
+          const dz = npc.z - player.z;
+          if (dx * dx + dz * dz < 15 * 15 && Math.random() < 0.5) {
+            npc.chatText = this.isDevil(player)
+              ? (Math.random() < 0.5 ? 'DEVIL CRAB! GET THEM!' : 'THAT ONE KILLED THE TURTLES!')
+              : WANTED_SCREAMS[Math.floor(Math.random() * WANTED_SCREAMS.length)];
+            npc.chatUntil = now + 2000;
+            npc.rotY = Math.atan2(player.x - npc.x, player.z - npc.z);
+            break;
           }
         }
       }
@@ -2543,12 +2724,14 @@ export class GameServer {
           (player.id === this.kingId ? 2 : 0) |
           (Math.min(5, Math.ceil(player.wantedHeat)) << 3) |
           (player.shellIdx << 6) |
-          (player.hatIdx << 9),
+          (player.hatIdx << 9) |
+          (this.isDevil(player) ? 4096 : 0),
       ];
       if (player.chatText) wire.push(player.chatText);
       crabs.push(wire);
     }
 
+    const animals: AnimalWire[] = this.wildlifeManager.getWire();
     const seagulls: SeagullWire[] = this.seagulls.map((g) => [
       g.id, round2(g.x), round2(g.y), round2(g.z), round2(g.rotY), round2(g.pitch),
       g.phase === 'escape' ? 1 : 0, g.targetId, round2(g.targetX), round2(g.targetZ),
@@ -2621,6 +2804,7 @@ export class GameServer {
       : null;
     const snapshotHead =
       `{"type":"snapshot","serverTime":${now},"crabs":${JSON.stringify(crabs)}` +
+      `,"animals":${JSON.stringify(animals)}` +
       `,"seagulls":${JSON.stringify(seagulls)},"ammoBoxes":${JSON.stringify(ammoBoxes)}` +
       `,"cigarettePacks":${JSON.stringify(cigarettePacks)}` +
       `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"coconutPickup":${JSON.stringify(coconutPickup)}` +
@@ -2680,6 +2864,8 @@ export class GameServer {
             wantedStars: Math.min(5, Math.ceil(player.wantedHeat)),
             streak: now < player.streakExpiresAt || player.streakPausedRemainingMs > 0 ? player.streak : 0,
             isKing: player.id === this.kingId,
+            karma: player.karma,
+            isDevil: this.isDevil(player),
           }
         : undefined;
 

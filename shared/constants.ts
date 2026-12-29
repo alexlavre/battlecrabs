@@ -6,6 +6,16 @@ export const GAME_CONSTANTS = {
 
   NPC_COUNT: 135,
 
+  // Island wildlife & karma: killing turtles/snakes/iguanas costs 1 karma.
+  // Dropping below the threshold turns your crab into a hunted Devil Crab.
+  KARMA_START: 10,
+  KARMA_DEVIL_THRESHOLD: 5,
+  DEVIL_BOUNTY_POINTS: 5,
+  DEVIL_SLAYER_KARMA: 2,
+  DEVIL_SEAGULL_PREFERENCE: 0.85,
+  DEVIL_SEAGULL_CHANCE_BONUS: 0.25,
+  WILDLIFE_RESPAWN_MS: 25000,
+
   CRAB_MIN_SCALE: 0.78,
   CRAB_MAX_SCALE: 1.28,
   CRAB_BASE_RADIUS: 0.72,

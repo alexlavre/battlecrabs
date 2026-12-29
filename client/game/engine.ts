@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { GAME_CONSTANTS, MUTATORS, TAUNTS, concussionEnvelope, concussionIntensity } from '../../shared/constants';
+import { ANIMAL_NAMES } from '../../shared/protocol';
 import type {
   AmmoBoxSnapshot,
+  AnimalSnapshot,
   CigarettePackSnapshot,
   CrabSnapshot,
   GameEffectEvent,
@@ -25,6 +27,7 @@ import { ParticleSystem } from './particles';
 import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual, buildCoconutVisual, buildShotgunPickupVisual, buildSmokeBombVisual } from './pickupsMesh';
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { PredatorSeagullVisual } from './seagullMesh';
+import { WildlifeVisual } from './wildlifeMesh';
 
 export interface HudUpdateData {
   connected: boolean;
@@ -75,6 +78,7 @@ export class BattleCrabsEngine {
   private readonly callbacks: EngineCallbacks;
 
   private readonly crabs: Map<string, CrabVisual> = new Map();
+  private readonly animals: Map<string, WildlifeVisual> = new Map();
   private readonly predatorSeagulls: Map<string, PredatorSeagullVisual> = new Map();
   private readonly ammoBoxVisuals: Map<
     string,
@@ -725,6 +729,23 @@ export class BattleCrabsEngine {
       }
     }
 
+    for (const animal of this.animals.values()) {
+      const center = new THREE.Vector3(
+        animal.root.position.x,
+        animal.root.position.y + 0.25,
+        animal.root.position.z
+      );
+      const toCenter = center.clone().sub(camOrigin);
+      const proj = toCenter.dot(camDir);
+      if (proj > 2 && proj < bestCrabDist) {
+        const perpSq = toCenter.lengthSq() - proj * proj;
+        const rad = 0.72;
+        if (perpSq < rad * rad) {
+          bestCrabDist = proj;
+        }
+      }
+    }
+
     const aimPoint = camOrigin.clone().addScaledVector(camDir, bestCrabDist);
     const muzzle = new THREE.Vector3(this.px, this.py + 0.65 * this.playerScale, this.pz);
     const dir = aimPoint.sub(muzzle).normalize();
@@ -865,6 +886,7 @@ export class BattleCrabsEngine {
         }
 
         this.syncCrabsFromSnapshot(msg.crabs);
+        this.syncAnimalsFromSnapshot(msg.animals ?? []);
         this.syncSeagullsFromSnapshot(msg.seagulls ?? []);
         this.syncPickupsFromSnapshot(msg.ammoBoxes ?? [], msg.shotgunPickup ?? null, msg.cigarettePacks ?? []);
         this.syncCoconutPickup(msg.coconutPickup ?? null);
@@ -906,8 +928,8 @@ export class BattleCrabsEngine {
       crab.weapon = snap.weapon;
       crab.buryProgress = snap.buryProgress;
       crab.smokeBuffed = snap.smokeBuffed;
-      crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden);
-      crab.setWanted(snap.wantedStars, this.roster.get(snap.id) ?? '');
+      crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden, snap.isDevil);
+      crab.setWanted(snap.wantedStars, this.roster.get(snap.id) ?? '', snap.isDevil);
       const taunt = this.tauntBubbles.get(snap.id);
       if (taunt && performance.now() < taunt.until) {
         crab.setChatText(taunt.text);
@@ -938,6 +960,34 @@ export class BattleCrabsEngine {
         this.env.scene.remove(crab.root);
         crab.dispose();
         this.crabs.delete(id);
+      }
+    }
+  }
+
+  private syncAnimalsFromSnapshot(snaps: AnimalSnapshot[]): void {
+    const activeIds = new Set<string>();
+    for (const snap of snaps) {
+      activeIds.add(snap.id);
+      let vis = this.animals.get(snap.id);
+      if (!vis) {
+        vis = new WildlifeVisual(snap.kind);
+        vis.snapTo(snap.x, snap.y, snap.z, snap.rotY);
+        this.env.scene.add(vis.root);
+        this.animals.set(snap.id, vis);
+      }
+      vis.targetX = snap.x;
+      vis.targetY = snap.y;
+      vis.targetZ = snap.z;
+      vis.targetRotY = snap.rotY;
+      vis.state = snap.state;
+      vis.setHealth(snap.hp, snap.maxHp);
+    }
+
+    for (const [id, vis] of this.animals) {
+      if (!activeIds.has(id)) {
+        this.env.scene.remove(vis.root);
+        vis.dispose();
+        this.animals.delete(id);
       }
     }
   }
@@ -1145,6 +1195,7 @@ export class BattleCrabsEngine {
         );
         const victimCrab = this.crabs.get(ev.victimId);
         victimCrab?.triggerHitFlinch();
+        this.animals.get(ev.victimId)?.triggerHitFlinch();
 
         if (ev.attackerId === this.playerId) {
           if (ev.headshot) this.sound.playHeadshot();
@@ -1546,6 +1597,80 @@ export class BattleCrabsEngine {
         if (ev.crabId === this.playerId) {
           this.sound.playRoll();
           this.callbacks.onBigBanner('DODGED!', 'Evaded attack with a clutch roll!', 'stealth');
+        }
+        break;
+      }
+
+      case 'animal_kill': {
+        this.particles.spawnAnimalDeathBurst(ev.x, ev.y, ev.z, ev.dirX, ev.dirZ);
+        const animalLabel = ANIMAL_NAMES[ev.kind] ?? ev.kind;
+        if (ev.killerId === this.playerId) {
+          this.callbacks.onFeedEvent(
+            `Karma -1 (${ev.karma}/${GAME_CONSTANTS.KARMA_START}) · Killed a ${animalLabel}!`,
+            'player'
+          );
+          if (
+            ev.karma >= GAME_CONSTANTS.KARMA_DEVIL_THRESHOLD &&
+            ev.karma <= GAME_CONSTANTS.KARMA_DEVIL_THRESHOLD + 2
+          ) {
+            this.callbacks.onBigBanner(
+              `KARMA ${ev.karma}/${GAME_CONSTANTS.KARMA_START}`,
+              `Careful! Drop below ${GAME_CONSTANTS.KARMA_DEVIL_THRESHOLD} and you turn into a Devil Crab.`,
+              'danger'
+            );
+          }
+        } else {
+          this.callbacks.onFeedEvent(
+            `${ev.killerName} killed a ${animalLabel} (karma ${ev.karma})`,
+            'npc'
+          );
+        }
+        break;
+      }
+
+      case 'devil': {
+        const groundY = getTerrainHeight(ev.x, ev.z);
+        if (ev.devil) {
+          this.particles.spawnDevilEmber(ev.x, groundY + 0.4, ev.z, 18);
+          this.sound.playKrakenRumble(0.55);
+          if (ev.crabId === this.playerId) {
+            this.camShake = Math.min(0.65, this.camShake + 0.35);
+            this.callbacks.onBigBanner(
+              '😈 YOU BECAME A DEVIL CRAB!',
+              'Karma < 5 — you glow red, seagulls hunt you, and rivals get +5 bounty!',
+              'danger'
+            );
+          } else {
+            this.callbacks.onBigBanner(
+              `😈 DEVIL CRAB: ${ev.name}`,
+              `Glowing red & marked through walls — hunt for +${GAME_CONSTANTS.DEVIL_BOUNTY_POINTS} bounty!`,
+              'danger'
+            );
+          }
+          this.callbacks.onFeedEvent(
+            `😈 ${ev.name} became a DEVIL CRAB! Hunt for +${GAME_CONSTANTS.DEVIL_BOUNTY_POINTS} bounty!`,
+            'player'
+          );
+        } else {
+          this.particles.spawnDevilEmber(ev.x, groundY + 0.4, ev.z, 12);
+          if (ev.slayerId === this.playerId) {
+            this.sound.playFanfare();
+            this.callbacks.onBigBanner(
+              '😈 DEVIL CRAB SLAIN!',
+              `+${ev.bounty ?? GAME_CONSTANTS.DEVIL_BOUNTY_POINTS} bounty & +${GAME_CONSTANTS.DEVIL_SLAYER_KARMA} karma for slaying ${ev.name}!`,
+              'victory'
+            );
+          } else if (ev.crabId === this.playerId) {
+            this.callbacks.onFeedEvent(
+              'Your Devil curse was broken in defeat — karma restored.',
+              'info'
+            );
+          } else {
+            this.callbacks.onFeedEvent(
+              `${ev.slayerName ?? 'The island'} hunted down Devil Crab ${ev.name}!`,
+              'player'
+            );
+          }
         }
         break;
       }
@@ -2054,6 +2179,9 @@ export class BattleCrabsEngine {
           this.particles.spawnSparkle(gx, crab.root.position.y, gz);
           this.particles.spawnSparkle(gx, crab.root.position.y, gz);
         }
+        if (crab.isDevil && crab.state !== 'burrowed') {
+          this.particles.spawnDevilEmber(gx, crab.root.position.y + 0.35 * crab.scale, gz, 2);
+        }
         if (crab.state === 'bury_gun') {
           this.particles.spawnSandPuff(gx, groundY, gz, 2, 0.85);
         } else if (isLocal && this.isSprinting) {
@@ -2088,6 +2216,10 @@ export class BattleCrabsEngine {
           }
         }
       }
+    }
+
+    for (const animal of this.animals.values()) {
+      animal.update(dt, timeSec);
     }
 
     for (let i = this.krakenVisuals.length - 1; i >= 0; i--) {

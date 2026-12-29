@@ -33,7 +33,8 @@ export type HitZone = 'head' | 'body' | 'limb';
 //
 // CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, flags, chatText?]
 // flags: bit0 cigarette-buffed, bit1 King Crab, bit2 golden crab,
-// bits3-5 wanted stars (0-5), bits6-8 shell color idx, bits9-11 hat idx.
+// bits3-5 wanted stars (0-5), bits6-8 shell color idx, bits9-11 hat idx,
+// bit12 devil crab (karma below threshold: hunted, glows red).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
@@ -60,6 +61,31 @@ export type ProjectileWire = [string, number, number, number, number];
 export type SmokeCloudWire = [string, number, number, number, number, number];
 // [id, name] — player roster, sent only when it changes (nameplates)
 export type RosterWire = [string, string];
+
+// ---- Island wildlife (ambient NPC animals; killing them costs karma) ----
+export type AnimalKind = 'turtle' | 'snake' | 'iguana';
+export type AnimalState = 'idle' | 'walk' | 'hide' | 'flee';
+export const ANIMAL_KIND_ORDER: AnimalKind[] = ['turtle', 'snake', 'iguana'];
+export const ANIMAL_STATE_ORDER: AnimalState[] = ['idle', 'walk', 'hide', 'flee'];
+export const ANIMAL_NAMES: Record<AnimalKind, string> = {
+  turtle: 'sea turtle',
+  snake: 'sand snake',
+  iguana: 'iguana',
+};
+// [id, kindIdx, x, y, z, rotY, stateIdx, hp, maxHp]
+export type AnimalWire = [string, number, number, number, number, number, number, number, number];
+
+export interface AnimalSnapshot {
+  id: string;
+  kind: AnimalKind;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  state: AnimalState;
+  hp: number;
+  maxHp: number;
+}
 
 export interface RoundState {
   phase: 'playing' | 'intermission';
@@ -90,7 +116,15 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     wantedStars: ((c[10] ?? 0) >> 3) & 7,
     shellIdx: ((c[10] ?? 0) >> 6) & 7,
     hatIdx: ((c[10] ?? 0) >> 9) & 7,
+    isDevil: (((c[10] ?? 0) >> 12) & 1) === 1,
     chatText: c[11],
+  }));
+  const animals: AnimalSnapshot[] = ((raw.animals ?? []) as AnimalWire[]).map((a) => ({
+    id: a[0],
+    kind: ANIMAL_KIND_ORDER[a[1]] ?? 'turtle',
+    x: a[2], y: a[3], z: a[4], rotY: a[5],
+    state: ANIMAL_STATE_ORDER[a[6]] ?? 'idle',
+    hp: a[7], maxHp: a[8],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
     id: g[0], x: g[1], y: g[2], z: g[3], rotY: g[4], pitch: g[5],
@@ -123,6 +157,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     type: 'snapshot',
     serverTime: raw.serverTime,
     crabs,
+    animals,
     seagulls,
     ammoBoxes,
     cigarettePacks,
@@ -160,6 +195,7 @@ export interface CrabSnapshot {
   wantedStars: number;
   shellIdx: number;
   hatIdx: number;
+  isDevil: boolean;
   chatText?: string;
 }
 
@@ -260,6 +296,8 @@ export interface SelfPlayerState {
   wantedStars: number;
   streak: number;
   isKing: boolean;
+  karma: number;
+  isDevil: boolean;
 }
 
 export interface ShotEvent {
@@ -491,7 +529,37 @@ export interface KrakenStrikeEvent {
   knockPower: number;
 }
 
+/** A player killed an island animal (karma -1). */
+export interface AnimalKillEvent {
+  type: 'animal_kill';
+  animalId: string;
+  kind: AnimalKind;
+  killerId: string;
+  killerName: string;
+  karma: number;
+  x: number;
+  y: number;
+  z: number;
+  dirX: number;
+  dirZ: number;
+}
+
+/** A crab turned into a Devil Crab (devil=true) or a devil was slain (devil=false). */
+export interface DevilEvent {
+  type: 'devil';
+  crabId: string;
+  name: string;
+  devil: boolean;
+  slayerId?: string;
+  slayerName?: string;
+  bounty?: number;
+  x: number;
+  z: number;
+}
+
 export type GameEffectEvent =
+  | AnimalKillEvent
+  | DevilEvent
   | ShotEvent
   | SlashEvent
   | HitEvent
@@ -534,6 +602,7 @@ export type ServerMessage =
       type: 'snapshot';
       serverTime: number;
       crabs: CrabSnapshot[];
+      animals: AnimalSnapshot[];
       seagulls: PredatorSeagullSnapshot[];
       ammoBoxes: AmmoBoxSnapshot[];
       cigarettePacks: CigarettePackSnapshot[];
