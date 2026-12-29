@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Fredoka:wght@500;600;700&family=Nunito:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -214,12 +214,12 @@
         </div>
       </div>
 
-      <!-- Respawn Overlay -->
-      <div id="respawn-overlay" class="respawn-overlay hidden">
-        <div class="respawn-card">
-          <h2>SHELL SHATTERED</h2>
-          <p id="respawn-reason">You were eliminated!</p>
-          <div id="respawn-countdown" class="respawn-timer">Respawning in 3.0s...</div>
+      <!-- Souls-style death screen: blurry black-and-white world fading to black -->
+      <div id="you-died-overlay" class="you-died-overlay hidden" aria-live="polite">
+        <div class="you-died-title">YOU DIED</div>
+        <div class="you-died-bottom">
+          <div id="you-died-killer" class="you-died-killer"></div>
+          <div id="you-died-countdown" class="you-died-countdown"></div>
         </div>
       </div>
     </div>

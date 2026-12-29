@@ -30,6 +30,8 @@ export interface HudUpdateData {
   leaderboard: LeaderboardEntry[];
   rollReadyRatio: number;
   killedByBanner: string | null;
+  killedByName: string | null;
+  killedByWeapon: string | null;
   nearAmmoBox: boolean;
   nearShotgun: boolean;
   crouchedInCover: boolean;
@@ -89,6 +91,8 @@ export class BattleCrabsEngine {
   private onlinePlayers = 0;
   private npcCount: number = GAME_CONSTANTS.NPC_COUNT;
   private killedByBanner: string | null = null;
+  private killedByName: string | null = null;
+  private killedByWeapon: string | null = null;
 
   // Local player physics state (client-predicted for crisp 60fps feel!)
   private px = 0;
@@ -646,6 +650,8 @@ export class BattleCrabsEngine {
         this.npcCount = msg.npcCount;
         this.prevAlive = true;
         this.killedByBanner = null;
+        this.killedByName = null;
+        this.killedByWeapon = null;
         this.callbacks.onFeedEvent(
           'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
           'info'
@@ -670,6 +676,8 @@ export class BattleCrabsEngine {
           this.selfState = msg.self;
           if (msg.self.alive) {
             this.killedByBanner = null;
+            this.killedByName = null;
+            this.killedByWeapon = null;
           }
           if (justRespawned) {
             const mySnap = msg.crabs.find((c) => c.id === this.playerId);
@@ -964,6 +972,8 @@ export class BattleCrabsEngine {
           if (isSelfVictim) {
             this.holdingBuryKey = false;
             this.killedByBanner = `Eliminated by ${ev.killerName} (${weaponWord})`;
+            this.killedByName = ev.killerName;
+            this.killedByWeapon = weaponWord;
             this.callbacks.onBigBanner(
               'SHELL SHATTERED!',
               `Taken out by ${ev.killerName}`,
@@ -1337,6 +1347,8 @@ export class BattleCrabsEngine {
       leaderboard: this.leaderboard,
       rollReadyRatio,
       killedByBanner: this.killedByBanner,
+      killedByName: this.killedByName,
+      killedByWeapon: this.killedByWeapon,
       nearAmmoBox: this.findNearestAmmoBox() !== null,
       nearShotgun: this.isNearShotgun(),
       crouchedInCover: this.crouchCover,

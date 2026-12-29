@@ -965,40 +965,136 @@ kbd {
   color: var(--muted);
 }
 
-/* Respawn Overlay */
-.respawn-overlay {
+/* Souls-style YOU DIED death screen */
+.you-died-overlay {
   position: fixed;
   inset: 0;
+  z-index: 30;
+  pointer-events: none;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(34, 8, 10, 0.32);
+  background: rgba(0, 0, 0, 0);
+  opacity: 1;
+  transition: opacity 0.5s ease;
 }
 
-.respawn-card {
-  background: var(--glass-strong);
-  backdrop-filter: blur(14px);
-  border: 1px solid rgba(255, 86, 71, 0.45);
-  border-radius: 18px;
-  padding: 20px 30px;
+.you-died-overlay.fading-out {
+  opacity: 0;
+}
+
+/* World behind the overlay goes blurry black-and-white and fades to black */
+.you-died-overlay.animate {
+  animation: youDiedBackdrop 2.9s ease-out forwards;
+}
+
+@keyframes youDiedBackdrop {
+  0% {
+    background: rgba(0, 0, 0, 0);
+    backdrop-filter: grayscale(0) blur(0px) brightness(1);
+    -webkit-backdrop-filter: grayscale(0) blur(0px) brightness(1);
+  }
+  35% {
+    background: rgba(0, 0, 0, 0.38);
+    backdrop-filter: grayscale(1) blur(5px) brightness(0.62);
+    -webkit-backdrop-filter: grayscale(1) blur(5px) brightness(0.62);
+  }
+  100% {
+    background: rgba(0, 0, 0, 0.9);
+    backdrop-filter: grayscale(1) blur(8px) brightness(0.35);
+    -webkit-backdrop-filter: grayscale(1) blur(8px) brightness(0.35);
+  }
+}
+
+.you-died-title {
+  font-family: 'Cinzel', 'Times New Roman', Georgia, serif;
+  font-weight: 700;
+  font-size: clamp(2.6rem, 11vw, 7.5rem);
+  letter-spacing: 0.32em;
+  /* nudge right so letterspacing does not push the title off-center */
+  text-indent: 0.32em;
+  color: #9e1220;
+  text-shadow:
+    0 0 22px rgba(120, 4, 14, 0.85),
+    0 0 60px rgba(80, 0, 8, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.9);
+  opacity: 0;
+  white-space: nowrap;
+}
+
+.you-died-overlay.animate .you-died-title {
+  animation: youDiedTitle 2.6s cubic-bezier(0.16, 0.6, 0.3, 1) forwards;
+}
+
+@keyframes youDiedTitle {
+  0% {
+    opacity: 0;
+    transform: scale(0.94);
+    filter: blur(10px);
+  }
+  45% {
+    opacity: 1;
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.04);
+    filter: blur(0px);
+  }
+}
+
+.you-died-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: max(6vh, 36px);
   text-align: center;
+  padding: 0 20px;
 }
 
-.respawn-card h2 {
-  font-family: 'Fredoka', sans-serif;
-  margin: 0 0 6px;
-  color: var(--coral);
-  letter-spacing: 0.05em;
+.you-died-killer {
+  font-family: 'Cinzel', 'Times New Roman', Georgia, serif;
+  font-size: clamp(1rem, 3.4vw, 1.5rem);
+  letter-spacing: 0.14em;
+  color: rgba(235, 220, 205, 0.92);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.95);
+  opacity: 0;
 }
 
-.respawn-card p {
-  margin: 0 0 10px;
-  font-size: 0.86rem;
-  color: var(--muted);
+.you-died-countdown {
+  margin-top: 10px;
+  font-size: 0.85rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(200, 190, 175, 0.55);
+  opacity: 0;
 }
 
-.respawn-timer {
-  font-family: 'Fredoka', sans-serif;
-  font-size: 1rem;
-  color: var(--gold);
+.you-died-overlay.animate .you-died-killer {
+  animation: youDiedFadeIn 1.4s ease-out 1.15s forwards;
+}
+
+.you-died-overlay.animate .you-died-countdown {
+  animation: youDiedFadeIn 1.4s ease-out 1.7s forwards;
+}
+
+@keyframes youDiedFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .you-died-overlay.animate,
+  .you-died-overlay.animate .you-died-title,
+  .you-died-overlay.animate .you-died-killer,
+  .you-died-overlay.animate .you-died-countdown {
+    animation-duration: 0.01s;
+    animation-delay: 0s;
+  }
 }

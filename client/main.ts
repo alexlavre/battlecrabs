@@ -91,9 +91,11 @@ function renderShellIcons(loaded: number, total: number): string {
 
 let lastWeaponKey = '';
 
-const respawnOverlay = document.getElementById('respawn-overlay')!;
-const respawnReason = document.getElementById('respawn-reason')!;
-const respawnCountdown = document.getElementById('respawn-countdown')!;
+const youDiedOverlay = document.getElementById('you-died-overlay')!;
+const youDiedKiller = document.getElementById('you-died-killer')!;
+const youDiedCountdown = document.getElementById('you-died-countdown')!;
+let youDiedVisible = false;
+let youDiedFadeTimeout: number | null = null;
 
 let bannerTimeout: number | null = null;
 let recoilTimeout: number | null = null;
@@ -219,11 +221,33 @@ function renderHud(data: HudUpdateData): void {
   const self = data.self;
   if (!self) return;
 
-  // Respawn overlay
-  respawnOverlay.classList.toggle('hidden', self.alive);
+  // Souls-style YOU DIED screen while dead; fades out on respawn
   if (!self.alive) {
-    respawnReason.textContent = data.killedByBanner || 'Another crab got the jump on you.';
-    respawnCountdown.textContent = `Respawning in ${(self.respawnInMs / 1000).toFixed(1)}s`;
+    if (!youDiedVisible) {
+      youDiedVisible = true;
+      if (youDiedFadeTimeout !== null) {
+        clearTimeout(youDiedFadeTimeout);
+        youDiedFadeTimeout = null;
+      }
+      youDiedOverlay.classList.remove('hidden', 'fading-out');
+      // Restart the CSS death animations from the top on every death
+      youDiedOverlay.classList.remove('animate');
+      void youDiedOverlay.offsetWidth;
+      youDiedOverlay.classList.add('animate');
+    }
+    youDiedKiller.textContent = data.killedByName
+      ? `Killed by ${data.killedByName}${data.killedByWeapon ? ` · ${data.killedByWeapon}` : ''}`
+      : 'The island claims another crab';
+    youDiedCountdown.textContent = `Respawning in ${(self.respawnInMs / 1000).toFixed(1)}s`;
+  } else if (youDiedVisible) {
+    youDiedVisible = false;
+    youDiedOverlay.classList.add('fading-out');
+    if (youDiedFadeTimeout !== null) clearTimeout(youDiedFadeTimeout);
+    youDiedFadeTimeout = window.setTimeout(() => {
+      youDiedOverlay.classList.add('hidden');
+      youDiedOverlay.classList.remove('animate', 'fading-out');
+      youDiedFadeTimeout = null;
+    }, 500);
   }
 
   // Call of Duty style red bloody & dizzy screen when injured!
@@ -420,6 +444,7 @@ function pushFeedEvent(text: string, highlight: 'player' | 'npc' | 'info'): void
 }
 
 function showBigBanner(title: string, subtitle: string, kind: 'victory' | 'danger' | 'stealth'): void {
+  if (title === 'SHELL SHATTERED!') return; // YOU DIED overlay covers this
   bigBannerTitle.textContent = title;
   bigBannerSub.textContent = subtitle;
   bigBanner.className = `big-banner ${kind}`;
