@@ -2870,7 +2870,7 @@ export class GameServer {
         }
       }
 
-      // Easter egg: 3-second smoke channel completion -> 15s buff. The pack
+      // Easter egg: 3-second smoke channel completion -> 45s buff. The pack
       // is consumed (respawns in 60s); if another crab finished the same
       // pack first, this channel fizzles. Re-smoking refreshes, never stacks.
       if (player.smokeStartAt !== null && player.smokePackId !== null) {

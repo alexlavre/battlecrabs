@@ -1627,7 +1627,7 @@ export class BattleCrabsEngine {
           this.sound.playBuryDone();
           this.callbacks.onBigBanner(
             '🚬 SMOKE BREAK',
-            'Unlimited stamina · +25% speed · focus — 15s. Mind the -1 HP/s.',
+            'Unlimited stamina · +25% speed · focus — 45s. Mind the -1 HP/s.',
             'stealth'
           );
         }

@@ -111,13 +111,13 @@ export const GAME_CONSTANTS = {
   BURY_DURATION_MS: 3000,
 
   // Easter egg: cigarette packs by the shipwreck. Hold E 3s to smoke, then
-  // 15s of unlimited stamina, +25% speed and steadier aim ("focus": recoil
+  // 45s of unlimited stamina, +25% speed and steadier aim ("focus": recoil
   // x0.45, shotgun spread x0.55, slightly deeper ADS zoom). The joke cost is
-  // -1 HP/s during the buff (total -15), floored at 1 HP so it never kills.
+  // -1 HP/s during the buff (total -45), floored at 1 HP so it never kills.
   // Each pack is consumed on use and respawns after 60s. Re-smoking while
   // buffed refreshes the timer; it never stacks.
   SMOKE_CHANNEL_MS: 3000,
-  SMOKE_BUFF_MS: 15000,
+  SMOKE_BUFF_MS: 45000,
   SMOKE_SPEED_MULTIPLIER: 1.25,
   SMOKE_HP_DRAIN_PER_SEC: 1,
   SMOKE_HP_FLOOR: 1,
