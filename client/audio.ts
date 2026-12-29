@@ -853,4 +853,151 @@ export class SoundManager {
     osc.connect(og); og.connect(this.ctx.destination);
     osc.start(now); osc.stop(now + 0.62);
   }
+
+  /** Meaty shell crack layered by damage (limb tick -> body crunch). */
+  public playShellCrack(damage: number): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const k = Math.max(0.25, Math.min(1, damage / 50));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(900 + k * 1400, now);
+    bp.frequency.exponentialRampToValueAtTime(300, now + 0.09);
+    bp.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.34 * k, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    noise.connect(bp); bp.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.12);
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160 + k * 80, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.13);
+    og.gain.setValueAtTime(0.36 * k, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.16);
+  }
+
+  /** Kill confirm: deep thunk + bright tick; headshot adds the ping. */
+  public playKillConfirm(headshot = false): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(210, now);
+    osc.frequency.exponentialRampToValueAtTime(52, now + 0.22);
+    g.gain.setValueAtTime(0.5, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.28);
+    const tick = this.ctx.createOscillator();
+    const tg = this.ctx.createGain();
+    tick.type = 'triangle';
+    tick.frequency.setValueAtTime(headshot ? 2093 : 1568, now + 0.03);
+    tg.gain.setValueAtTime(0.2, now + 0.03);
+    tg.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    tick.connect(tg); tg.connect(this.ctx.destination);
+    tick.start(now + 0.03); tick.stop(now + 0.32);
+  }
+
+  /** Supersonic crack of a bullet passing close by your shell. */
+  public playBulletCrack(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.05, Math.min(0.5, volume * 0.45));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.setValueAtTime(3200, now);
+    hp.frequency.exponentialRampToValueAtTime(900, now + 0.07);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(v, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    noise.connect(hp); hp.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.1);
+  }
+
+  /** Surface footsteps: sand shuffle, grass rustle, rock tap, wood knock, splash. */
+  public playFootstep(surface: 'sand' | 'grass' | 'rock' | 'wood' | 'water', volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.02, Math.min(0.22, volume * 0.16));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    noise.playbackRate.value = 0.8 + Math.random() * 0.4;
+    const f = this.ctx.createBiquadFilter();
+    const g = this.ctx.createGain();
+    if (surface === 'water') {
+      f.type = 'bandpass'; f.frequency.value = 700; f.Q.value = 0.8;
+    } else if (surface === 'grass') {
+      f.type = 'highpass'; f.frequency.value = 2600;
+    } else if (surface === 'rock') {
+      f.type = 'bandpass'; f.frequency.value = 1800; f.Q.value = 4;
+    } else if (surface === 'wood') {
+      f.type = 'bandpass'; f.frequency.value = 420; f.Q.value = 3;
+    } else {
+      f.type = 'lowpass'; f.frequency.value = 650;
+    }
+    g.gain.setValueAtTime(v, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (surface === 'water' ? 0.16 : 0.09));
+    noise.connect(f); f.connect(g); g.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.18);
+  }
+
+  /** Wanted star gained: two-note police-ish chirp, unmistakable. */
+  public playWantedStar(stars: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [880, 1174].forEach((freq, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'square';
+      const t = now + i * 0.09;
+      osc.frequency.setValueAtTime(freq + stars * 40, t);
+      g.gain.setValueAtTime(0.07, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.1);
+    });
+  }
+
+  /** Golden crab sparkle: proximity 0..1 raises pitch + volume. */
+  public playGoldenSparkle(proximity: number): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const k = Math.max(0, Math.min(1, proximity));
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1400 + k * 1600 + Math.random() * 300, now);
+    g.gain.setValueAtTime(0.02 + k * 0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.24);
+  }
+
+  /** Final minute horn: rising two-tone arcade alarm. */
+  public playFinalMinute(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [523, 659, 784].forEach((freq, i) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.13;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.2, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.36);
+    });
+  }
 }

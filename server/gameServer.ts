@@ -1,11 +1,9 @@
 import type { WebSocket } from 'ws';
 import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, coconutDamage, coconutLandedFuseMs, pickCrabLine, throwOriginVelocity } from '../shared/constants.js';
 import type { MutatorId } from '../shared/constants.js';
-import { ANIMAL_NAMES, crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
+import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
   AmmoBoxWire,
-  AnimalKind,
-  AnimalWire,
   CigarettePackWire,
   ClientMessage,
   CrabActionState,
@@ -33,7 +31,6 @@ import {
 } from '../shared/worldData.js';
 import { NpcManager } from './npcManager.js';
 import { ParrotManager } from './parrotManager.js';
-import { ANIMAL_DEFS, WildlifeManager } from './wildlifeManager.js';
 
 interface PlayerEntity {
   id: string;
@@ -183,7 +180,7 @@ interface ProjectileEntity {
 type ProjectileTarget =
   | { type: 'player'; entity: PlayerEntity }
   | { type: 'npc'; id: string }
-  | { type: 'animal'; kind: 'parrot' | 'seagull' | AnimalKind; id: string };
+  | { type: 'animal'; kind: 'parrot' | 'seagull'; id: string };
 
 interface SmokeCloudEntity {
   id: string;
@@ -293,7 +290,6 @@ export function regenProfile(
 export class GameServer {
   private npcManager: NpcManager;
   private parrotManager: ParrotManager;
-  private wildlifeManager: WildlifeManager;
   private clients: Map<WebSocket, PlayerEntity> = new Map();
   private playersById: Map<string, PlayerEntity> = new Map();
   private seagulls: PredatorSeagull[] = [];
@@ -328,6 +324,7 @@ export class GameServer {
   private nextCoconutSpawnAt = 0;
   private pendingKraken: { playerId: string; strikeAt: number; x: number; z: number } | null = null;
   private lastKrakenAt = 0;
+  private finalMinuteAnnouncedRound = 0;
   private goldenNpcId: string | null = null;
   private goldenUntil = 0;
   private nextGoldenAt = Date.now() + envMs('GOLDEN_INTERVAL_MS', 90000);
@@ -337,7 +334,6 @@ export class GameServer {
   constructor() {
     this.npcManager = new NpcManager(GAME_CONSTANTS.NPC_COUNT);
     this.parrotManager = new ParrotManager(GAME_CONSTANTS.PARROT_COUNT);
-    this.wildlifeManager = new WildlifeManager();
     this.initAmmoBoxes();
     this.spawnShotgunPickup();
     this.spawnCoconutPickup();
@@ -662,7 +658,7 @@ export class GameServer {
         const speedCap =
           player.coconutCookStartedAt !== null
             ? GAME_CONSTANTS.WALK_SPEED * GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER * buffMult + 2
-            : GAME_CONSTANTS.ROLL_SPEED * buffMult + 6; // knockback shove headroom
+            : Math.max(GAME_CONSTANTS.ROLL_SPEED, GAME_CONSTANTS.SPRINT_SPEED * GAME_CONSTANTS.STRAFE_SPEED_MULTIPLIER) * buffMult + 6; // roll/strafe + knockback headroom
         const maxStep = (speedCap * elapsedMs) / 1000 + 0.35;
         let targetX = msg.x;
         let targetZ = msg.z;
@@ -1005,8 +1001,20 @@ export class GameServer {
 
   // ---- Arcade: scoring, streaks, wanted --------------------------------
 
-  private pointsMultiplier(): number {
-    return this.mutator === 'double_points' ? 2 : 1;
+  /** Final minute of a playing round (crescendo window). */
+  private isFinalMinute(now: number): boolean {
+    return (
+      this.roundPhase === 'playing' &&
+      this.roundEndsAt - now <= GAME_CONSTANTS.FINAL_MINUTE_MS &&
+      this.roundEndsAt > now
+    );
+  }
+
+  private pointsMultiplier(now: number): number {
+    // Cap x2 total: final minute on Double Points day stays x2, not x4.
+    const mutatorMult = this.mutator === 'double_points' ? 2 : 1;
+    const finalMult = this.isFinalMinute(now) ? GAME_CONSTANTS.FINAL_MINUTE_POINTS_MULTIPLIER : 1;
+    return Math.max(mutatorMult, finalMult);
   }
 
   /**
@@ -1037,7 +1045,7 @@ export class GameServer {
       ? Math.min(killer.streak - 1, GAME_CONSTANTS.STREAK_BONUS_CAP) +
         (victimWasDevil ? GAME_CONSTANTS.DEVIL_BOUNTY_POINTS : 0)
       : 0;
-    const points = (base + bonus) * this.pointsMultiplier();
+    const points = (base + bonus) * this.pointsMultiplier(now);
     killer.score += points;
     killer.scoreReachedAt = now;
     if (victimIsPlayer) killer.playerKills += 1;
@@ -1098,7 +1106,7 @@ export class GameServer {
    */
   private killAnimal(
     killer: PlayerEntity,
-    kind: 'parrot' | 'seagull' | AnimalKind,
+    kind: 'parrot' | 'seagull',
     id: string,
     weapon: 'pistol' | 'shotgun' | 'knife' | 'coconut',
     damage: number,
@@ -1110,36 +1118,13 @@ export class GameServer {
     let pos: { x: number; y: number; z: number; colorIdx?: number } | null = null;
     if (kind === 'parrot') {
       pos = this.parrotManager.killParrot(id, now);
-    } else if (kind === 'seagull') {
+    } else {
       const idx = this.seagulls.findIndex((g) => g.id === id);
       if (idx >= 0) {
         const g = this.seagulls[idx];
         pos = { x: g.x, y: g.y, z: g.z };
         this.seagulls.splice(idx, 1); // strike cancelled with the gull
       }
-    } else {
-      const res = this.wildlifeManager.damage(id, damage, now);
-      if (!res) return false;
-      this.pendingEvents.push({
-        type: 'hit', victimId: id, victimIsPlayer: false,
-        attackerId: killer.id, weapon, damage,
-        hpRemaining: Math.round(res.animal.hp),
-        x: round2(res.animal.x), y: round2(res.animal.y), z: round2(res.animal.z),
-        animal: kind,
-        dirX: round2(dirX), dirY: round2(dirY), dirZ: round2(dirZ),
-      });
-      if (!res.killed) return true;
-      this.pendingEvents.push({
-        type: 'kill', victimId: id, victimIsPlayer: false,
-        victimName: ANIMAL_NAMES[kind],
-        victimScale: 1, killerId: killer.id, killerName: killer.name,
-        weapon, points: 0, streak: killer.streak,
-        animal: kind,
-        x: round2(res.animal.x), y: round2(res.animal.y), z: round2(res.animal.z),
-        dirX: round2(dirX), dirY: round2(dirY), dirZ: round2(dirZ),
-      });
-      this.applyAnimalKarma(killer, res.animal.x, res.animal.y, res.animal.z);
-      return true;
     }
     if (!pos) return false;
     this.pendingEvents.push({
@@ -1387,7 +1372,6 @@ export class GameServer {
     });
     // NPCs inside the cloud panic and scatter.
     this.npcManager.triggerPanicNear(x, z, GAME_CONSTANTS.SMOKE_CLOUD_RADIUS, now);
-    this.wildlifeManager.scareNear(x, z, GAME_CONSTANTS.SMOKE_CLOUD_RADIUS);
     this.pendingEvents.push({
       type: 'smoke_cloud', x: round2(x), y: round2(y), z: round2(z),
       radius: GAME_CONSTANTS.SMOKE_CLOUD_RADIUS,
@@ -1398,7 +1382,6 @@ export class GameServer {
     const owner = this.playersById.get(pr.ownerId);
     const radius = GAME_CONSTANTS.COCONUT_RADIUS;
     this.npcManager.triggerStampede(pr.x, pr.z, radius + 9, now);
-    this.wildlifeManager.scareNear(pr.x, pr.z, radius + 9);
     this.pendingEvents.push({
       type: 'explosion', x: round2(pr.x), y: round2(pr.y), z: round2(pr.z),
       radius, knockDirX: 0, knockDirZ: 0, knockPower: 0,
@@ -1462,15 +1445,13 @@ export class GameServer {
       }
     }
 
-    // Animals in the blast (parrots/seagulls/turtles/snakes/iguanas):
-    // coconut kills of animals cost karma like any other weapon.
+    // Animals in the blast (parrots/seagulls, 1 HP): coconut kills of
+    // animals cost karma like any other weapon. 3D distance, so a
+    // parrot perched high above the blast survives.
     if (owner) {
-      const animalTargets: Array<{ kind: 'parrot' | 'seagull' | AnimalKind; id: string; x: number; y: number; z: number }> = [
+      const animalTargets: Array<{ kind: 'parrot' | 'seagull'; id: string; x: number; y: number; z: number }> = [
         ...this.parrotManager.getTargets().map((t) => ({ kind: 'parrot' as const, ...t })),
         ...this.seagulls.map((g) => ({ kind: 'seagull' as const, id: g.id, x: g.x, y: g.y, z: g.z })),
-        ...Array.from(this.wildlifeManager.animals.values())
-          .filter((a) => a.alive)
-          .map((a) => ({ kind: a.kind, id: a.id, x: a.x, y: a.y, z: a.z })),
       ];
       for (const t of animalTargets) {
         const dx = t.x - pr.x;
@@ -1548,9 +1529,6 @@ export class GameServer {
 
     // Send nearby NPC crabs into 3-second chaotic panic mode!
     this.npcManager.triggerPanicNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_PISTOL, now);
-    if (shooter.id !== '__warmup__') {
-      this.wildlifeManager.scareNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_PISTOL);
-    }
 
     this.pendingEvents.push({
       type: 'shot',
@@ -1698,9 +1676,6 @@ export class GameServer {
 
     // Louder blunderbuss shotgun blast panics an even wider crowd of nearby NPC crabs for 3s!
     this.npcManager.triggerPanicNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_SHOTGUN, now);
-    if (shooter.id !== '__warmup__') {
-      this.wildlifeManager.scareNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_SHOTGUN);
-    }
 
     this.pendingEvents.push({
       type: 'shot',
@@ -1827,7 +1802,23 @@ export class GameServer {
       if (headT !== null && (bodyT === null || headT <= bodyT + 0.4 * scale)) {
         return { t: Math.min(headT, bodyT ?? headT), zone: 'head' };
       }
-      return best;
+      if (best) return best;
+      // Aim magnetism: a clean miss that grazes within AIM_MAGNET_MARGIN
+      // of the body sphere at close range counts as a limb hit. Forgives
+      // near-misses only; occlusion caps (closestT) still apply caller-side.
+      const bodyR = 0.92 * scale;
+      const bcx = cx - ox;
+      const bcy = cy + 0.52 * hScale * scale - oy;
+      const bcz = cz - oz;
+      const tca = bcx * dx + bcy * dy + bcz * dz;
+      if (tca > 0.2 && tca < GAME_CONSTANTS.AIM_MAGNET_RANGE) {
+        const d2 = bcx * bcx + bcy * bcy + bcz * bcz - tca * tca;
+        const margin = Math.sqrt(Math.max(0, d2)) - bodyR;
+        if (margin > 0 && margin <= GAME_CONSTANTS.AIM_MAGNET_MARGIN) {
+          return { t: tca, zone: 'limb' };
+        }
+      }
+      return null;
     };
 
     for (const other of this.playersById.values()) {
@@ -1882,20 +1873,6 @@ export class GameServer {
         closestT = hitT;
         hitTarget = { type: 'animal', kind: 'seagull', id: g.id };
         hitZone = 'body';
-      }
-    }
-    if (shooterId !== '__warmup__') {
-      for (const a of this.wildlifeManager.animals.values()) {
-        if (!a.alive) continue;
-        const def = ANIMAL_DEFS[a.kind];
-        const hitT = intersectRaySphere(
-          ox, oy, oz, dx, dy, dz, a.x, a.y + def.hitHeight, a.z, def.hitRadius
-        );
-        if (hitT !== null && hitT > 0.2 && hitT < closestT) {
-          closestT = hitT;
-          hitTarget = { type: 'animal', kind: a.kind, id: a.id };
-          hitZone = 'body';
-        }
       }
     }
 
@@ -2062,13 +2039,11 @@ export class GameServer {
       }
     }
 
-    // Animals in knife reach (orbiting parrot, low diving seagull, ground wildlife):
-    const animalCandidates: Array<{ kind: 'parrot' | 'seagull' | AnimalKind; id: string; x: number; y: number; z: number }> = [
+    // Animals in knife reach (orbiting parrot, low diving seagull):
+    // 1 HP, but -1 karma. Perched parrots are far out of reach.
+    const animalCandidates: Array<{ kind: 'parrot' | 'seagull'; id: string; x: number; y: number; z: number }> = [
       ...this.parrotManager.getTargets().map((t) => ({ kind: 'parrot' as const, ...t })),
       ...this.seagulls.map((g) => ({ kind: 'seagull' as const, id: g.id, x: g.x, y: g.y, z: g.z })),
-      ...Array.from(this.wildlifeManager.animals.values())
-        .filter((a) => a.alive)
-        .map((a) => ({ kind: a.kind, id: a.id, x: a.x, y: a.y, z: a.z })),
     ];
     for (const t of animalCandidates) {
       const vx = t.x - attacker.x;
@@ -2251,6 +2226,7 @@ export class GameServer {
         Math.random() *
           (GAME_CONSTANTS.SEAGULL_MAX_INTERVAL_MS - GAME_CONSTANTS.SEAGULL_MIN_INTERVAL_MS);
       if (this.mutator === 'seagull_storm') interval /= 2;
+      if (this.isFinalMinute(now)) interval *= GAME_CONSTANTS.FINAL_MINUTE_SEAGULL_INTERVAL_MULTIPLIER;
       this.nextSeagullAt = now + interval;
     }
 
@@ -2494,6 +2470,16 @@ export class GameServer {
       }
       return;
     }
+    if (
+      this.isFinalMinute(now) &&
+      this.finalMinuteAnnouncedRound !== this.roundNumber
+    ) {
+      this.finalMinuteAnnouncedRound = this.roundNumber;
+      this.pendingEvents.push({ type: 'final_minute', roundNumber: this.roundNumber });
+      // Angry skies + guaranteed golden crab for the crescendo.
+      this.nextSeagullAt = Math.min(this.nextSeagullAt, now + 1200);
+      if (!this.goldenNpcId) this.spawnGoldenNow(now);
+    }
     if (now < this.roundEndsAt) return;
     if (this.roundPhase === 'playing') this.endRound(now);
     else this.startRound(now);
@@ -2566,6 +2552,16 @@ export class GameServer {
     }));
   }
 
+  private spawnGoldenNow(now: number): void {
+    if (this.goldenNpcId) return;
+    const npc = this.npcManager.spawnGolden();
+    this.goldenNpcId = npc.id;
+    this.goldenUntil = now + GAME_CONSTANTS.GOLDEN_LIFETIME_MS;
+    this.pendingEvents.push({
+      type: 'golden_spawn', x: round2(npc.x), y: round2(npc.y), z: round2(npc.z),
+    });
+  }
+
   private updateGolden(now: number): void {
     if (this.goldenNpcId) {
       const npc = this.npcManager.npcs.get(this.goldenNpcId);
@@ -2582,12 +2578,7 @@ export class GameServer {
       return;
     }
     if (now >= this.nextGoldenAt && this.getJoinedPlayerCount() > 0) {
-      const npc = this.npcManager.spawnGolden();
-      this.goldenNpcId = npc.id;
-      this.goldenUntil = now + GAME_CONSTANTS.GOLDEN_LIFETIME_MS;
-      this.pendingEvents.push({
-        type: 'golden_spawn', x: round2(npc.x), y: round2(npc.y), z: round2(npc.z),
-      });
+      this.spawnGoldenNow(now);
     }
   }
 
@@ -2688,7 +2679,6 @@ export class GameServer {
       .filter((pl) => pl.joined && pl.alive && pl.isDevil)
       .map((pl) => ({ x: pl.x, z: pl.z }));
     this.npcManager.update(dt, now, playerPositions, devilPositions);
-    this.wildlifeManager.update(dt, now);
     this.parrotManager.update(
       dt,
       now,
@@ -2870,7 +2860,7 @@ export class GameServer {
         }
       }
 
-      // Easter egg: 3-second smoke channel completion -> 45s buff. The pack
+      // Easter egg: 3-second smoke channel completion -> 15s buff. The pack
       // is consumed (respawns in 60s); if another crab finished the same
       // pack first, this channel fizzles. Re-smoking refreshes, never stacks.
       if (player.smokeStartAt !== null && player.smokePackId !== null) {
@@ -2986,7 +2976,6 @@ export class GameServer {
       pr.id, pr.kind === 'coconut' ? 1 : 0, round2(pr.x), round2(pr.y), round2(pr.z),
     ]);
     const parrots: ParrotWire[] = this.parrotManager.getWireSnapshots(now);
-    const animals: AnimalWire[] = this.wildlifeManager.getWire();
     const smokeClouds: SmokeCloudWire[] = this.smokeClouds.map((cl) => [
       cl.id, round2(cl.x), round2(cl.y), round2(cl.z), cl.radius,
       round2(Math.max(0, (cl.until - now) / GAME_CONSTANTS.SMOKE_CLOUD_MS)),
@@ -3016,7 +3005,6 @@ export class GameServer {
       : null;
     const snapshotHead =
       `{"type":"snapshot","serverTime":${now},"crabs":${JSON.stringify(crabs)}` +
-      `,"animals":${JSON.stringify(animals)}` +
       `,"seagulls":${JSON.stringify(seagulls)},"ammoBoxes":${JSON.stringify(ammoBoxes)}` +
       `,"cigarettePacks":${JSON.stringify(cigarettePacks)}` +
       `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"coconutPickup":${JSON.stringify(coconutPickup)}` +

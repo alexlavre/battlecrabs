@@ -20,6 +20,7 @@ interface Tracer {
   line: THREE.Mesh;
   life: number;
   maxLife: number;
+  pooled?: boolean; // pooled tracers return to the pool instead of disposing
 }
 
 interface GroundDecal {
@@ -203,6 +204,35 @@ export class ParticleSystem {
   private cloudSprites: CloudSprite[] = [];
   private shockwaves: Array<{ mesh: THREE.Mesh; life: number; maxLife: number; maxScale: number }> = [];
   private tracers: Tracer[] = [];
+  // Pooled tracer beams: unit cylinder scaled to shot length, each pool
+  // mesh owns one material (for opacity fade). Zero allocation per shot.
+  private tracerPool: THREE.Mesh[] = [];
+  private static readonly tracerGeo = (() => {
+    const g = new THREE.CylinderGeometry(0.05, 0.024, 1, 5);
+    g.rotateX(Math.PI / 2);
+    return g;
+  })();
+
+  private spawnTracer(
+    fx: number, fy: number, fz: number, tx: number, ty: number, tz: number,
+    color: number, maxLife: number, width = 1
+  ): void {
+    const dx = tx - fx, dy = ty - fy, dz = tz - fz;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 0.2) return;
+    let beam = this.tracerPool.pop();
+    if (!beam) {
+      if (this.tracers.length >= 40) return; // cap: drop extras in a firefight
+      beam = new THREE.Mesh(ParticleSystem.tracerGeo, tracerMat.clone());
+    }
+    (beam.material as THREE.MeshBasicMaterial).color.setHex(color);
+    (beam.material as THREE.MeshBasicMaterial).opacity = 0.95;
+    beam.position.set(fx + dx / 2, fy + dy / 2, fz + dz / 2);
+    beam.scale.set(width, width, dist);
+    beam.lookAt(tx, ty, tz);
+    this.group.add(beam);
+    this.tracers.push({ line: beam, life: 0, maxLife, pooled: true });
+  }
   private decals: GroundDecal[] = [];
   private ragdolls: RagdollBody[] = [];
   private flashes: MuzzleFlash[] = [];
@@ -378,17 +408,8 @@ export class ParticleSystem {
       });
     }
 
-    // Crisp hot musket tracer streak
-    const dist = start.distanceTo(end);
-    if (dist > 0.2) {
-      const geo = new THREE.CylinderGeometry(0.055, 0.025, dist, 5);
-      geo.rotateX(Math.PI / 2);
-      const beam = new THREE.Mesh(geo, tracerMat.clone());
-      beam.position.copy(start).lerp(end, 0.5);
-      beam.lookAt(end);
-      this.group.add(beam);
-      this.tracers.push({ line: beam, life: 0, maxLife: 0.13 });
-    }
+    // Crisp hot musket tracer streak (pooled, golden)
+    this.spawnTracer(fx, fy, fz, tx, ty, tz, 0xffef94, 0.14, 1.1);
   }
 
   public spawnKnifeSlash(x: number, y: number, z: number, rotY: number): void {
@@ -450,19 +471,9 @@ export class ParticleSystem {
       });
     }
 
-    // Render all 7 blazing pellet streaks fanning outward!
+    // All 7 pellet streaks fanning outward (pooled, orange, thinner)
     for (const p of pellets) {
-      const end = new THREE.Vector3(p.toX, p.toY, p.toZ);
-      const dist = start.distanceTo(end);
-      if (dist > 0.2) {
-        const geo = new THREE.CylinderGeometry(0.048, 0.022, dist, 5);
-        geo.rotateX(Math.PI / 2);
-        const beam = new THREE.Mesh(geo, tracerMat.clone());
-        beam.position.copy(start).lerp(end, 0.5);
-        beam.lookAt(end);
-        this.group.add(beam);
-        this.tracers.push({ line: beam, life: 0, maxLife: 0.16 });
-      }
+      this.spawnTracer(fx, fy, fz, p.toX, p.toY, p.toZ, 0xffb35c, 0.16, 0.9);
     }
   }
 
@@ -820,31 +831,6 @@ export class ParticleSystem {
     this.spawnSandPuff(x, y, z, 7, 1.15);
   }
 
-  public spawnAnimalDeathBurst(x: number, y: number, z: number, dirX: number, dirZ: number): void {
-    for (let i = 0; i < 14; i++) {
-      const mat = i % 2 === 0 ? goreBrightMat : goreDarkMat;
-      const mesh = this.obtainMesh(dropGeo, mat);
-      if (!mesh) break;
-      mesh.position.set(x, y + 0.3, z);
-      const a = Math.atan2(dirZ, dirX) + (Math.random() - 0.5) * 2.2;
-      const spd = 2.4 + Math.random() * 5.2;
-      this.particles.push({
-        mesh,
-        vx: Math.cos(a) * spd,
-        vy: 2.2 + Math.random() * 4.2,
-        vz: Math.sin(a) * spd,
-        gravity: 19,
-        life: 0,
-        maxLife: 0.5 + Math.random() * 0.35,
-        startScale: 0.95,
-        endScale: 0.12,
-        spin: 12,
-        leaveSplatter: i % 3 === 0,
-      });
-    }
-    this.spawnSplatterDecal(x, z, 0.75);
-  }
-
 
   /** Dense smoke-bomb cloud: pooled soft sprites that grow, drift and fade. */
   public spawnSmokeCloud(x: number, y: number, z: number, radius: number, durationSec: number): void {
@@ -1102,8 +1088,12 @@ export class ParticleSystem {
       tr.life += dt;
       if (tr.life >= tr.maxLife) {
         this.group.remove(tr.line);
-        tr.line.geometry.dispose();
-        (tr.line.material as THREE.Material).dispose();
+        if (tr.pooled) {
+          if (this.tracerPool.length < 40) this.tracerPool.push(tr.line);
+        } else {
+          tr.line.geometry.dispose();
+          (tr.line.material as THREE.Material).dispose();
+        }
         this.tracers.splice(i, 1);
         continue;
       }

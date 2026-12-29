@@ -201,6 +201,10 @@ const engine = new BattleCrabsEngine(container, {
   },
   onHitmarker: (isPlayer, headshot) => {
     hitmarker.className = `hitmarker ${isPlayer ? 'player-hit' : ''} ${headshot ? 'headshot-hit' : ''}`;
+    // Restart the punch-pop animation on every hit.
+    hitmarker.classList.remove('punch');
+    void hitmarker.offsetWidth;
+    hitmarker.classList.add('punch');
     if (hitmarkerTimeout !== null) clearTimeout(hitmarkerTimeout);
     hitmarkerTimeout = window.setTimeout(
       () => hitmarker.classList.add('hidden'),
@@ -332,6 +336,13 @@ function renderHud(data: HudUpdateData): void {
       'urgent',
       data.round.phase === 'playing' && data.round.endsInMs <= 10000
     );
+    roundTimer.classList.toggle(
+      'final-minute',
+      data.round.phase === 'playing' && data.round.endsInMs <= 60000 && data.round.endsInMs > 10000
+    );
+    if (data.round.phase === 'playing' && data.round.endsInMs <= 60000) {
+      roundTimer.textContent = `⏰ ${mm}:${ss} ×2`;
+    }
     roundTimer.title = `Round ${data.round.roundNumber}`;
   }
   mutatorPill.classList.toggle('hidden', !data.mutatorName);

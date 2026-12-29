@@ -1,9 +1,7 @@
 import * as THREE from 'three';
 import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, concussionIntensity, simulateThrowTrajectory } from '../../shared/constants';
-import { ANIMAL_NAMES } from '../../shared/protocol';
 import type {
   AmmoBoxSnapshot,
-  AnimalSnapshot,
   CigarettePackSnapshot,
   CrabSnapshot,
   GameEffectEvent,
@@ -29,7 +27,6 @@ import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual,
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { ParrotVisual } from './parrotMesh';
 import { PredatorSeagullVisual } from './seagullMesh';
-import { WildlifeVisual } from './wildlifeMesh';
 
 export interface HudUpdateData {
   connected: boolean;
@@ -83,7 +80,6 @@ export class BattleCrabsEngine {
   private readonly callbacks: EngineCallbacks;
 
   private readonly crabs: Map<string, CrabVisual> = new Map();
-  private readonly animals: Map<string, WildlifeVisual> = new Map();
   private readonly predatorSeagulls: Map<string, PredatorSeagullVisual> = new Map();
   private readonly parrots: Map<string, ParrotVisual> = new Map();
   private readonly ammoBoxVisuals: Map<
@@ -186,6 +182,11 @@ export class BattleCrabsEngine {
   private readonly reducedMotion =
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  private hitstopUntil = 0; // client timescale dip on your kill
+  private sprintFovBlend = 0;
+  private footstepAcc = 0;
+  private prevWantedStars = 0;
+  private lastGoldenSparkleAt = 0;
   private knockVx = 0;
   private knockVz = 0;
   private lastLocalShotSent = 0;
@@ -894,23 +895,6 @@ export class BattleCrabsEngine {
       }
     }
 
-    for (const animal of this.animals.values()) {
-      const center = new THREE.Vector3(
-        animal.root.position.x,
-        animal.root.position.y + 0.25,
-        animal.root.position.z
-      );
-      const toCenter = center.clone().sub(camOrigin);
-      const proj = toCenter.dot(camDir);
-      if (proj > 2 && proj < bestCrabDist) {
-        const perpSq = toCenter.lengthSq() - proj * proj;
-        const rad = 0.72;
-        if (perpSq < rad * rad) {
-          bestCrabDist = proj;
-        }
-      }
-    }
-
     const aimPoint = camOrigin.clone().addScaledVector(camDir, bestCrabDist);
     const muzzle = new THREE.Vector3(this.px, this.py + 0.65 * this.playerScale, this.pz);
     const dir = aimPoint.sub(muzzle).normalize();
@@ -1030,6 +1014,10 @@ export class BattleCrabsEngine {
           }
           this.prevReloading = isReloadingNow;
           this.prevAlive = msg.self.alive;
+          if (msg.self.wantedStars > this.prevWantedStars && msg.self.alive) {
+            this.sound.playWantedStar(msg.self.wantedStars);
+          }
+          this.prevWantedStars = msg.self.wantedStars;
           this.selfState = msg.self;
           if (this.coconutAiming) {
             if (!msg.self.alive) {
@@ -1064,7 +1052,6 @@ export class BattleCrabsEngine {
         }
 
         this.syncCrabsFromSnapshot(msg.crabs);
-        this.syncAnimalsFromSnapshot(msg.animals ?? []);
         this.syncSeagullsFromSnapshot(msg.seagulls ?? []);
         this.syncParrotsFromSnapshot(msg.parrots ?? []);
         this.syncPickupsFromSnapshot(msg.ammoBoxes ?? [], msg.shotgunPickup ?? null, msg.cigarettePacks ?? []);
@@ -1141,34 +1128,6 @@ export class BattleCrabsEngine {
         this.env.scene.remove(crab.root);
         crab.dispose();
         this.crabs.delete(id);
-      }
-    }
-  }
-
-  private syncAnimalsFromSnapshot(snaps: AnimalSnapshot[]): void {
-    const activeIds = new Set<string>();
-    for (const snap of snaps) {
-      activeIds.add(snap.id);
-      let vis = this.animals.get(snap.id);
-      if (!vis) {
-        vis = new WildlifeVisual(snap.kind);
-        vis.snapTo(snap.x, snap.y, snap.z, snap.rotY);
-        this.env.scene.add(vis.root);
-        this.animals.set(snap.id, vis);
-      }
-      vis.targetX = snap.x;
-      vis.targetY = snap.y;
-      vis.targetZ = snap.z;
-      vis.targetRotY = snap.rotY;
-      vis.state = snap.state;
-      vis.setHealth(snap.hp, snap.maxHp);
-    }
-
-    for (const [id, vis] of this.animals) {
-      if (!activeIds.has(id)) {
-        this.env.scene.remove(vis.root);
-        vis.dispose();
-        this.animals.delete(id);
       }
     }
   }
@@ -1391,6 +1350,22 @@ export class BattleCrabsEngine {
         if (d < 16 && ev.shooterId !== this.playerId) {
           this.camShake = Math.min(0.45, this.camShake + (ev.weapon === 'shotgun' ? 0.25 : 0.14) * (1 - d / 16));
         }
+        // Bullet crack: shot segment passing close to (but not hitting) us.
+        if (ev.shooterId !== this.playerId && this.selfState?.alive) {
+          const sx = ev.toX - ev.fromX, sy = ev.toY - ev.fromY, sz = ev.toZ - ev.fromZ;
+          const len2 = sx * sx + sy * sy + sz * sz;
+          if (len2 > 0.01) {
+            const t = Math.max(0, Math.min(1,
+              ((this.px - ev.fromX) * sx + (this.py + 0.6 - ev.fromY) * sy + (this.pz - ev.fromZ) * sz) / len2));
+            const cx = ev.fromX + sx * t - this.px;
+            const cy = ev.fromY + sy * t - (this.py + 0.6);
+            const cz = ev.fromZ + sz * t - this.pz;
+            const miss = Math.hypot(cx, cy, cz);
+            if (miss > 0.9 && miss < 2.4) {
+              this.sound.playBulletCrack(1 - (miss - 0.9) / 1.5);
+            }
+          }
+        }
         break;
       }
 
@@ -1411,9 +1386,9 @@ export class BattleCrabsEngine {
         );
         const victimCrab = this.crabs.get(ev.victimId);
         victimCrab?.triggerHitFlinch();
-        this.animals.get(ev.victimId)?.triggerHitFlinch();
 
         if (ev.attackerId === this.playerId) {
+          this.sound.playShellCrack(ev.damage);
           if (ev.headshot) this.sound.playHeadshot();
           else this.sound.playHitmarker();
           this.callbacks.onHitmarker(ev.victimIsPlayer, ev.headshot);
@@ -1464,33 +1439,22 @@ export class BattleCrabsEngine {
 
       case 'kill': {
         if (ev.animal) {
-          // Animal kill (parrot/seagull/wildlife): 0 points,
+          // Animal kill (parrot/seagull): feather burst, 0 points,
           // -1 karma popup arrives as its own event for the killer.
-          if (ev.animal === 'parrot' || ev.animal === 'seagull') {
-            this.particles.spawnAnimalFeatherBurst(ev.x, ev.y, ev.z, ev.animal, ev.animalColorIdx ?? 0);
-            if (ev.animal === 'parrot') this.sound.playParrotSquawk(0.7);
-            else this.sound.playSeagullScreech(0.7);
-          } else {
-            this.particles.spawnAnimalDeathBurst(ev.x, ev.y, ev.z, ev.dirX ?? 0, ev.dirZ ?? 1);
-          }
-          const icon =
-            ev.animal === 'parrot' ? '🦜' :
-            ev.animal === 'seagull' ? '🦅' :
-            ev.animal === 'turtle' ? '🐢' :
-            ev.animal === 'snake' ? '🐍' : '🦎';
-          const label =
-            ev.animal === 'parrot' ? 'snitch parrot' :
-            ev.animal === 'seagull' ? 'seagull' :
-            ANIMAL_NAMES[ev.animal];
+          this.particles.spawnAnimalFeatherBurst(ev.x, ev.y, ev.z, ev.animal, ev.animalColorIdx ?? 0);
+          if (ev.animal === 'parrot') this.sound.playParrotSquawk(0.7);
+          else this.sound.playSeagullScreech(0.7);
           if (ev.killerId === this.playerId) {
             this.callbacks.onHitmarker(false, false);
             this.callbacks.onFeedEvent(
-              `${icon} You killed a ${label}. The island saw that.`,
+              ev.animal === 'parrot'
+                ? '🦜 You killed the snitch parrot. The island saw that.'
+                : '🦅 You shot down a seagull. The island saw that.',
               'npc'
             );
           } else {
             this.callbacks.onFeedEvent(
-              `${ev.killerName} killed a ${icon} ${label}!`,
+              `${ev.killerName} killed a ${ev.animal === 'parrot' ? '🦜 parrot' : '🦅 seagull'}!`,
               'npc'
             );
           }
@@ -1511,8 +1475,8 @@ export class BattleCrabsEngine {
         const isSelfVictim = ev.victimId === this.playerId;
         this.sound.playKill(ev.victimIsPlayer, isSelfKiller);
         if (isSelfKiller) {
-          if (ev.headshot) this.sound.playHeadshot();
-          else this.sound.playHitmarker();
+          this.sound.playKillConfirm(!!ev.headshot);
+          this.hitstopUntil = performance.now() + (ev.headshot ? 60 : 42);
           this.callbacks.onHitmarker(ev.victimIsPlayer, ev.headshot);
           this.camShake = Math.min(0.5, this.camShake + (ev.victimIsPlayer ? 0.25 : 0.12));
         }
@@ -1627,7 +1591,7 @@ export class BattleCrabsEngine {
           this.sound.playBuryDone();
           this.callbacks.onBigBanner(
             '🚬 SMOKE BREAK',
-            'Unlimited stamina · +25% speed · focus — 45s. Mind the -1 HP/s.',
+            'Unlimited stamina · +25% speed · focus — 15s. Mind the -1 HP/s.',
             'stealth'
           );
         }
@@ -1754,6 +1718,16 @@ export class BattleCrabsEngine {
           `ROUND ${ev.roundNumber}`,
           `${mut ? `${mut.name} — ${mut.desc}` : ''}${ev.kingName ? ` · 👑 ${ev.kingName} reigns` : ''}`,
           'stealth'
+        );
+        break;
+      }
+
+      case 'final_minute': {
+        this.sound.playFinalMinute();
+        this.callbacks.onBigBanner(
+          '⏰ FINAL MINUTE!',
+          'DOUBLE POINTS · angry seagulls · golden crab inbound!',
+          'danger'
         );
         break;
       }
@@ -1908,7 +1882,7 @@ export class BattleCrabsEngine {
     }
   }
 
-  private getInputMoveDirection(): { x: number; z: number; len: number } {
+  private getInputMoveDirection(): { x: number; z: number; len: number; f: number; r: number } {
     let f = 0;
     let r = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) f += 1;
@@ -1924,8 +1898,8 @@ export class BattleCrabsEngine {
     const mx = fwdX * f + rightX * r;
     const mz = fwdZ * f + rightZ * r;
     const len = Math.hypot(mx, mz);
-    if (len < 0.001) return { x: 0, z: 0, len: 0 };
-    return { x: mx / len, z: mz / len, len: 1 };
+    if (len < 0.001) return { x: 0, z: 0, len: 0, f: 0, r: 0 };
+    return { x: mx / len, z: mz / len, len: 1, f, r };
   }
 
   private updateLocalPlayer(dt: number, now: number): void {
@@ -2023,9 +1997,27 @@ export class BattleCrabsEngine {
       // down to 45% speed at MAX_WADE_DEPTH. Sprinting in surf is a slog.
       const depth = Math.max(0, -getTerrainHeight(this.px, this.pz));
       const wadeFactor = Math.max(0.45, 1 - depth * 0.62);
+      // Crab locomotion: sideways scuttle fastest, backpedal slowest.
+      const dirMult =
+        (Math.abs(move.f) * (move.f < 0 ? GAME_CONSTANTS.BACKPEDAL_SPEED_MULTIPLIER : 1) +
+          Math.abs(move.r) * GAME_CONSTANTS.STRAFE_SPEED_MULTIPLIER) /
+        Math.max(1, Math.abs(move.f) + Math.abs(move.r));
       const speed =
-        baseSpeed * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
+        baseSpeed * dirMult * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
         (this.coconutAiming ? GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER : 1);
+      // Footsteps: distance-based scuttle steps with surface sound + puffs.
+      if (this.grounded) {
+        this.footstepAcc += speed * dt;
+        const stride = this.isSprinting ? 2.6 : 1.9;
+        if (this.footstepAcc >= stride) {
+          this.footstepAcc = 0;
+          const gy = getTerrainHeight(this.px, this.pz);
+          const surface = gy < 0.05 ? 'water' : gy > 2.6 ? 'grass' : 'sand';
+          this.sound.playFootstep(surface, this.isSprinting ? 1 : 0.7);
+          if (surface === 'water') this.particles.spawnWaterSplash(this.px, 0.02, this.pz, 3);
+          else if (surface === 'sand') this.particles.spawnSandPuff(this.px, gy, this.pz, 2, 0.55);
+        }
+      }
       // Concussion veer: movement direction wobbles while rattled.
       const conc = this.currentConcussion(now);
       let moveX = move.x;
@@ -2079,6 +2071,8 @@ export class BattleCrabsEngine {
         this.py = groundY;
         if (!this.grounded && this.vy < -3) {
           this.particles.spawnSandPuff(this.px, this.py, this.pz, 4, 0.75);
+          this.crabs.get(this.playerId)?.triggerLandSquash(Math.min(1, -this.vy / 11));
+          this.sound.playFootstep(getTerrainHeight(this.px, this.pz) < 0.05 ? 'water' : 'sand', 1);
         }
         this.vy = 0;
         this.grounded = true;
@@ -2189,7 +2183,9 @@ export class BattleCrabsEngine {
     const concPitch = Math.cos(concElapsed * 3.4) * 0.05 * concussion * motionScale;
     const concFov = Math.sin(concElapsed * 4.2) * 3.2 * concussion * motionScale;
     const dizzyFov = dizzyIntensity * Math.sin(timeSec * 3.8) * 2.4 + concFov;
-    const sprintFov = this.isSprinting ? 3.5 : 0;
+    this.sprintFovBlend +=
+      ((this.isSprinting ? 1 : 0) - this.sprintFovBlend) * Math.min(1, dt * 6);
+    const sprintFov = this.sprintFovBlend * GAME_CONSTANTS.SPRINT_FOV_KICK_DEG;
     // Cigarette focus: slightly deeper ADS zoom while buffed.
     const aimZoomFov =
       -(20.0 + (this.smokeBuffed ? GAME_CONSTANTS.SMOKE_FOCUS_ADS_FOV_BONUS : 0)) * this.aimFactor;
@@ -2268,6 +2264,13 @@ export class BattleCrabsEngine {
       this.env.camera.rotation.z +=
         Math.sin(concElapsed * 2.2) * 0.16 * concussion * motionScale;
     }
+    // Dodge-roll camera tilt, signed by roll direction vs camera right.
+    if (now < this.rollEndTime && !this.reducedMotion) {
+      const rollProgress = 1 - (this.rollEndTime - now) / GAME_CONSTANTS.ROLL_DURATION_MS;
+      const lateral = this.rollDirX * rightX + this.rollDirZ * rightZ;
+      this.env.camera.rotation.z +=
+        Math.sin(Math.max(0, Math.min(1, rollProgress)) * Math.PI) * 0.2 * (lateral >= 0 ? 1 : -1);
+    }
   }
 
   private emitHud(): void {
@@ -2311,8 +2314,10 @@ export class BattleCrabsEngine {
 
   private loop = (now: number): void => {
     this.rafId = requestAnimationFrame(this.loop);
-    const dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
+    let dt = Math.min(0.05, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
+    // Hitstop: brief client timescale dip on your kill (server unaffected).
+    if (now < this.hitstopUntil) dt *= 0.12;
     const timeSec = now / 1000;
 
     this.updateLocalPlayer(dt, now);
@@ -2339,10 +2344,6 @@ export class BattleCrabsEngine {
 
     for (const parrot of this.parrots.values()) {
       parrot.update(dt, timeSec);
-    }
-
-    for (const animal of this.animals.values()) {
-      animal.update(dt, timeSec);
     }
 
     if (threatGull) {
@@ -2422,6 +2423,12 @@ export class BattleCrabsEngine {
         if (crab.isGolden) {
           this.particles.spawnSparkle(gx, crab.root.position.y, gz);
           this.particles.spawnSparkle(gx, crab.root.position.y, gz);
+          // Sparkle audio rises in pitch/volume as you close in.
+          const gd = Math.sqrt(distSq);
+          if (gd < 42 && now - this.lastGoldenSparkleAt > 260) {
+            this.lastGoldenSparkleAt = now;
+            this.sound.playGoldenSparkle(1 - gd / 42);
+          }
         }
         if (crab.isDevil) {
           this.particles.spawnEmber(gx, crab.root.position.y, gz);

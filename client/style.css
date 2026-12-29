@@ -1460,3 +1460,19 @@ body.dead #seagull-threat {
 @media (prefers-reduced-motion: reduce) {
   .round-timer.urgent, .wanted-stars, .streak-chip { animation: none; }
 }
+
+/* Feel pass: hitmarker punch-pop + final-minute timer emphasis */
+@keyframes hitmarker-punch {
+  0% { transform: scale(1.65) rotate(8deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+.hitmarker.punch { animation: hitmarker-punch 0.16s ease-out; }
+.round-timer.final-minute {
+  color: #ffd23e;
+  text-shadow: 0 0 12px rgba(255, 170, 0, 0.85);
+  animation: final-minute-pulse 1s ease-in-out infinite;
+}
+@keyframes final-minute-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.09); }
+}

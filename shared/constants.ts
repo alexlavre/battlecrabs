@@ -111,13 +111,13 @@ export const GAME_CONSTANTS = {
   BURY_DURATION_MS: 3000,
 
   // Easter egg: cigarette packs by the shipwreck. Hold E 3s to smoke, then
-  // 45s of unlimited stamina, +25% speed and steadier aim ("focus": recoil
+  // 15s of unlimited stamina, +25% speed and steadier aim ("focus": recoil
   // x0.45, shotgun spread x0.55, slightly deeper ADS zoom). The joke cost is
-  // -1 HP/s during the buff (total -45), floored at 1 HP so it never kills.
+  // -1 HP/s during the buff (total -15), floored at 1 HP so it never kills.
   // Each pack is consumed on use and respawns after 60s. Re-smoking while
   // buffed refreshes the timer; it never stacks.
   SMOKE_CHANNEL_MS: 3000,
-  SMOKE_BUFF_MS: 45000,
+  SMOKE_BUFF_MS: 15000,
   SMOKE_SPEED_MULTIPLIER: 1.25,
   SMOKE_HP_DRAIN_PER_SEC: 1,
   SMOKE_HP_FLOOR: 1,
@@ -263,7 +263,26 @@ export const GAME_CONSTANTS = {
   PARROT_HIT_RADIUS: 0.8, // projectile hit sphere around the parrot body
   SEAGULL_HIT_RADIUS: 1.0, // projectile hit sphere around a predator gull
   ANIMAL_HP: 1, // parrots + seagulls: any weapon hit kills
-  WILDLIFE_RESPAWN_MS: 25000, // sea turtles, sand snakes, iguanas respawn
+
+  // ---- Feel pass -------------------------------------------------------
+  // Crab movement identity: sideways scuttle is fastest, backpedal
+  // slowest. Applied client-side to the move vector; the server speed
+  // cap already sits at roll speed + headroom, and explicitly accounts
+  // for the strafe multiplier so legitimate strafing is never clamped.
+  STRAFE_SPEED_MULTIPLIER: 1.15,
+  BACKPEDAL_SPEED_MULTIPLIER: 0.85,
+  SPRINT_FOV_KICK_DEG: 4, // extra FOV eased in while sprinting
+  // Aim magnetism (server): a ray that misses every hit zone but passes
+  // within this margin of the body sphere, inside this range, counts as
+  // a limb graze. Small enough to only forgive near-misses.
+  AIM_MAGNET_MARGIN: 0.18,
+  AIM_MAGNET_RANGE: 18,
+  // Final-minute crescendo: last 60s of a round = double points (cap
+  // x2 total; does not stack to x4 on Double Points day), seagulls
+  // dive angrier, and a golden crab is guaranteed.
+  FINAL_MINUTE_MS: 60000,
+  FINAL_MINUTE_POINTS_MULTIPLIER: 2,
+  FINAL_MINUTE_SEAGULL_INTERVAL_MULTIPLIER: 0.55, // dive interval x this
 } as const;
 
 export const DEVIL_SCREAMS = [

@@ -866,6 +866,12 @@ export class CrabVisual {
     this.hitFlinch = 1.0;
   }
 
+  private landSquash = 0;
+  /** Landing squash after a fall/knockback touchdown (strength 0..1). */
+  public triggerLandSquash(strength = 1): void {
+    this.landSquash = Math.max(this.landSquash, Math.min(1, strength));
+  }
+
   public update(dt: number, time: number, groundY: number, isLocalPlayer: boolean): void {
     if (!isLocalPlayer) {
       const lerpFactor = Math.min(1, dt * 13);
@@ -1059,6 +1065,15 @@ export class CrabVisual {
       this.bodyPivot.rotation.x -= this.hitFlinch * 0.22;
       this.bodyPivot.position.y += this.hitFlinch * 0.07;
       this.bodyPivot.scale.multiplyScalar(1 + this.hitFlinch * 0.14);
+    }
+
+    // Landing squash: pancake briefly, spring back.
+    if (this.landSquash > 0) {
+      this.landSquash = Math.max(0, this.landSquash - dt * 5.5);
+      const sq = Math.sin(this.landSquash * Math.PI) * 0.3;
+      this.bodyPivot.scale.y *= 1 - sq;
+      this.bodyPivot.scale.x *= 1 + sq * 0.7;
+      this.bodyPivot.scale.z *= 1 + sq * 0.7;
     }
 
     // Firearm draw + punchy recoil kick
