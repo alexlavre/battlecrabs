@@ -1422,6 +1422,14 @@ export class BattleCrabsEngine {
       }
 
 
+      case 'kraken_bubbles': {
+        this.particles.spawnKrakenBubbles(ev.x, ev.z, ev.intensity);
+        if (ev.intensity > 0.55 && Math.random() < 0.5) {
+          this.particles.spawnWaterRipple(ev.x, ev.z);
+        }
+        break;
+      }
+
       case 'kraken_warn': {
         const kraken = new KrakenVisual(ev.x, ev.z);
         // Tentacle emerges seaward: knock direction is toward shore, which
@@ -1456,14 +1464,14 @@ export class BattleCrabsEngine {
         kraken.setKnockDirection(ev.knockDirX, ev.knockDirZ);
         kraken.beginStrike();
         const d = distToPlayer(ev.x, ev.z);
-        // Splash lands with the tentacle slap (~0.5s into the animation).
+        // Splash lands with the fast tentacle slap (~0.3s into the animation).
         window.setTimeout(() => {
           this.particles.spawnWaterSplash(ev.x, 0.05, ev.z, 26);
           this.particles.spawnWaterRipple(ev.x, ev.z);
           this.particles.spawnWaterRipple(ev.x + ev.knockDirX * 2, ev.z + ev.knockDirZ * 2);
           this.sound.playKrakenSlap(Math.max(0.1, 1 - d / 75));
           if (d < 22) this.camShake = Math.min(0.85, this.camShake + 0.55 * (1 - d / 22));
-        }, 480);
+        }, 300);
         if (ev.hit && ev.targetId === this.playerId && this.selfState?.alive) {
           // Kicked toward shore, out of the water.
           this.knockVx += ev.knockDirX * ev.knockPower;
@@ -1472,7 +1480,7 @@ export class BattleCrabsEngine {
           this.grounded = false;
           this.callbacks.onBigBanner(
             '🐙 THE KRAKEN!',
-            '-50 HP and kicked onto the sand. The sea is not a hiding spot.',
+            'Instant kill. The sea is not a hiding spot.',
             'danger'
           );
         } else if (!ev.hit && ev.targetId === this.playerId) {

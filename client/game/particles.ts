@@ -74,6 +74,13 @@ const darkSmokeMat = new THREE.MeshBasicMaterial({ color: 0x8e8980 });
 const flashMat = new THREE.MeshBasicMaterial({ color: 0xffe46b });
 const sparkMat = new THREE.MeshBasicMaterial({ color: 0xff922e });
 const splashMat = new THREE.MeshBasicMaterial({ color: 0xdffcff });
+// Kraken tell: translucent bubbles rising and popping at the surface.
+const bubbleMat = new THREE.MeshBasicMaterial({
+  color: 0xbdf3ff,
+  transparent: true,
+  opacity: 0.55,
+  depthWrite: false,
+});
 // Easter-egg cigarette smoke: soft translucent puffs that grow as they rise.
 const cigSmokeMat = new THREE.MeshBasicMaterial({
   color: 0xe8ece6,
@@ -242,6 +249,31 @@ export class ParticleSystem {
         startScale: 0.32,
         endScale: 1.7,
         spin: 1.2,
+      });
+    }
+  }
+
+  /** Bubbles churning around a crab the kraken has noticed (intensity 0..1). */
+  public spawnKrakenBubbles(x: number, z: number, intensity: number): void {
+    const count = Math.round(4 + intensity * 14);
+    const radius = 0.7 + intensity * 1.1;
+    for (let i = 0; i < count; i++) {
+      const mesh = this.obtainMesh(dropGeo, bubbleMat);
+      if (!mesh) return;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * radius;
+      mesh.position.set(x + Math.cos(a) * r, -0.25 + Math.random() * 0.2, z + Math.sin(a) * r);
+      this.particles.push({
+        mesh,
+        vx: (Math.random() - 0.5) * 0.4,
+        vy: 0.9 + Math.random() * 0.9 + intensity * 0.8,
+        vz: (Math.random() - 0.5) * 0.4,
+        gravity: -1.6, // buoyant: bubbles accelerate upward, then pop
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.4,
+        startScale: 0.5 + Math.random() * 0.7,
+        endScale: 1.5 + intensity,
+        spin: 2,
       });
     }
   }

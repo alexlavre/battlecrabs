@@ -96,7 +96,15 @@ interface PlayerEntity {
   wantedHeat: number; // float stars; decays over time
   lastWantedScreamAt: number;
   waterSince: number | null; // kraken easter egg: continuous time in water
+  krakenThresholdMs: number; // rolled in [2s,5s] on each water entry
   krakenCooldownUntil: number;
+  lastKrakenBubbleAt: number;
+  // Movement speed inferred from position deltas (path distance over a
+  // rolling 600ms window), for regen tiers.
+  prevX: number;
+  prevZ: number;
+  moveSpeed: number;
+  speedSamples: { t: number; d: number }[];
 
   // Last leaderboard version this client received; leaderboard is only
   // re-sent when it changes (it was ~90B x 20Hz x every client before).
@@ -214,6 +222,41 @@ export function seagullStrikeDamage(hp: number, maxHp: number): number {
     return Math.round(hp - (maxHp * GAME_CONSTANTS.SEAGULL_HP_REMAINING_PERCENT) / 100);
   }
   return Math.ceil(hp);
+}
+
+/** Kraken reaction threshold, re-rolled on every entry into the water. */
+export function rollKrakenThresholdMs(random: () => number = Math.random): number {
+  return (
+    GAME_CONSTANTS.KRAKEN_WATER_MIN_MS +
+    random() * (GAME_CONSTANTS.KRAKEN_WATER_MAX_MS - GAME_CONSTANTS.KRAKEN_WATER_MIN_MS)
+  );
+}
+
+/**
+ * Movement-aware HP regen tiers: sprinting much slower (even through
+ * cover), cover fastest when not sprinting, otherwise not running
+ * (stationary or walking) fast. Speed is server-inferred.
+ */
+export function regenProfile(
+  moveSpeed: number,
+  inCover: boolean
+): { delayMs: number; hpPerSec: number } {
+  if (moveSpeed > GAME_CONSTANTS.REGEN_SPRINT_SPEED_THRESHOLD) {
+    return {
+      delayMs: GAME_CONSTANTS.REGEN_SPRINT_DELAY_MS,
+      hpPerSec: GAME_CONSTANTS.REGEN_SPRINT_HP_PER_SEC,
+    };
+  }
+  if (inCover) {
+    return {
+      delayMs: GAME_CONSTANTS.REGEN_COVER_DELAY_MS,
+      hpPerSec: GAME_CONSTANTS.REGEN_COVER_HP_PER_SEC,
+    };
+  }
+  return {
+    delayMs: GAME_CONSTANTS.REGEN_DELAY_MS,
+    hpPerSec: GAME_CONSTANTS.REGEN_HP_PER_SEC,
+  };
 }
 
 export class GameServer {
@@ -404,7 +447,13 @@ export class GameServer {
       wantedHeat: 0,
       lastWantedScreamAt: 0,
       waterSince: null,
+      krakenThresholdMs: GAME_CONSTANTS.KRAKEN_WATER_MAX_MS,
       krakenCooldownUntil: 0,
+      lastKrakenBubbleAt: 0,
+      prevX: spawn.x,
+      prevZ: spawn.z,
+      moveSpeed: 0,
+      speedSamples: [],
       sentLeaderboardVersion: -1,
       sentRosterVersion: -1,
     };
@@ -775,6 +824,11 @@ export class GameServer {
     player.burrowCooldownUntil = 0;
     player.emptyPistolHideAt = 0;
     player.knifeVisibleUntil = 0;
+    player.waterSince = null;
+    player.prevX = pos.x;
+    player.prevZ = pos.z;
+    player.moveSpeed = 0;
+    player.speedSamples = [];
     player.emoteType = null;
     player.chatText = undefined;
   }
@@ -2056,9 +2110,11 @@ export class GameServer {
 
 
   // ---- Easter egg: the Kraken -------------------------------------------
-  // Stand in the water for over 5 continuous seconds and something notices.
-  // 0.9s warning (bubbles, shadow, rumble); reaching sand dodges the slap.
-  // A hit is -50 HP and a kick toward shore. Per-player + global cooldowns
+  // Entering the water rolls a random 2-5s reaction threshold (re-rolled
+  // per entry; leaving resets). Bubbles churn around the player while the
+  // timer runs, intensifying near the threshold. Then a 0.4s warning and a
+  // fast slap: INSTANT KILL if still in the water, corpse flung to shore.
+  // Reaching sand before the slap dodges it. Per-player + global cooldowns
   // keep it a joke, not a farming mechanic.
 
   private updateKraken(now: number): void {
@@ -2093,19 +2149,36 @@ export class GameServer {
       });
       if (stillInWater && victim) {
         victim.waterSince = null;
+        // Instant kill regardless of HP; knockback flings the corpse ashore.
         this.damagePlayer(
-          victim, GAME_CONSTANTS.KRAKEN_DAMAGE, 'kraken', 'The Kraken', 'kraken',
+          victim, victim.maxHp, 'kraken', 'The Kraken', 'kraken',
           dirX, 0.7, dirZ, now
         );
       }
     }
 
-    if (this.roundPhase !== 'playing' || this.pendingKraken) return;
+    if (this.roundPhase !== 'playing') return;
+
+    // Bubbling tell: churn around anyone whose kraken timer is running,
+    // intensifying as elapsed time approaches their rolled threshold.
+    for (const player of this.playersById.values()) {
+      if (!player.joined || !player.alive || player.waterSince === null) continue;
+      if (now < player.krakenCooldownUntil) continue;
+      if (now - player.lastKrakenBubbleAt < GAME_CONSTANTS.KRAKEN_BUBBLE_INTERVAL_MS) continue;
+      player.lastKrakenBubbleAt = now;
+      this.pendingEvents.push({
+        type: 'kraken_bubbles', targetId: player.id,
+        x: round2(player.x), z: round2(player.z),
+        intensity: round2(Math.min(1, (now - player.waterSince) / player.krakenThresholdMs)),
+      });
+    }
+
+    if (this.pendingKraken) return;
     if (now - this.lastKrakenAt < GAME_CONSTANTS.KRAKEN_GLOBAL_COOLDOWN_MS) return;
     for (const player of this.playersById.values()) {
       if (!player.joined || !player.alive) continue;
       if (player.waterSince === null) continue;
-      if (now - player.waterSince < GAME_CONSTANTS.KRAKEN_WATER_MS) continue;
+      if (now - player.waterSince < player.krakenThresholdMs) continue;
       if (now < player.krakenCooldownUntil) continue;
       player.krakenCooldownUntil = now + GAME_CONSTANTS.KRAKEN_PLAYER_COOLDOWN_MS;
       player.waterSince = null;
@@ -2169,19 +2242,41 @@ export class GameServer {
       }
 
       // Kraken easter egg: continuous time in water (wading counts,
-      // leaving the water resets the timer).
+      // leaving the water resets the timer). Each entry re-rolls the
+      // 2-5s reaction threshold.
       if (getTerrainHeight(player.x, player.z) < GAME_CONSTANTS.KRAKEN_DEPTH && now >= player.burrowUntil) {
-        if (player.waterSince === null) player.waterSince = now;
+        if (player.waterSince === null) {
+          player.waterSince = now;
+          player.krakenThresholdMs = rollKrakenThresholdMs();
+          player.lastKrakenBubbleAt = 0; // first bubbles immediately
+        }
       } else {
         player.waterSince = null;
       }
 
-      // Slower tactical health regeneration (quicker when taking cover behind rocks or plants!)
+      // Infer movement speed from path distance over a rolling 600ms
+      // window so regen can tell sprinting from walking/stationary.
+      // (Instantaneous per-tick speed is too jittery: client inputs and
+      // server ticks are both 20Hz but not phase-locked.)
+      player.speedSamples.push({
+        t: now,
+        d: Math.hypot(player.x - player.prevX, player.z - player.prevZ),
+      });
+      while (player.speedSamples.length > 0 && now - player.speedSamples[0].t > 600) {
+        player.speedSamples.shift();
+      }
+      const pathDist = player.speedSamples.reduce((sum, sm) => sum + sm.d, 0);
+      player.moveSpeed = pathDist / 0.6;
+      player.prevX = player.x;
+      player.prevZ = player.z;
+
+      // Movement-aware regen: not running heals fast, sprinting much
+      // slower, cover fastest. See regenProfile / constants.
       const cover = getCoverTypeAt(player.x, player.z);
-      const regenDelay =
-        cover !== 'none' ? GAME_CONSTANTS.REGEN_COVER_DELAY_MS : GAME_CONSTANTS.REGEN_DELAY_MS;
-      const regenRate =
-        cover !== 'none' ? GAME_CONSTANTS.REGEN_COVER_HP_PER_SEC : GAME_CONSTANTS.REGEN_HP_PER_SEC;
+      const { delayMs: regenDelay, hpPerSec: regenRate } = regenProfile(
+        player.moveSpeed,
+        cover !== 'none'
+      );
       const smokeBuffed = this.isSmokeBuffed(player, now);
       if (smokeBuffed) {
         // Joke cost: -1 HP/s while buffed, floored at 1 HP so it never

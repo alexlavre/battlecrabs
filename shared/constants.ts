@@ -23,10 +23,18 @@ export const GAME_CONSTANTS = {
   SEAGULL_HP_REMAINING_PERCENT: 10,
   // Below this HP a crab visibly bleeds: drips + ground blood pools (client).
   BLEED_HP_THRESHOLD: 35,
-  REGEN_DELAY_MS: 8000,
-  REGEN_COVER_DELAY_MS: 5500,
-  REGEN_HP_PER_SEC: 4.5,
-  REGEN_COVER_HP_PER_SEC: 8.5,
+  // HP regen is movement-aware (server infers speed from position deltas):
+  // not running (stationary/walking) heals fast, sprinting heals much
+  // slower, cover (crouch/burrow behind rock/plant) is fastest of all.
+  // Speed above REGEN_SPRINT_SPEED_THRESHOLD counts as sprinting (walk 5.7,
+  // sprint 9.4; smoke-buffed walk is 7.1 so it still heals at walk rate).
+  REGEN_DELAY_MS: 4000, // not running: regen starts 4s after last damage
+  REGEN_HP_PER_SEC: 9, // not running: 2x the old flat rate
+  REGEN_SPRINT_DELAY_MS: 12000, // sprinting: regen barely starts
+  REGEN_SPRINT_HP_PER_SEC: 1.1, // sprinting: ~1/8 of the not-running rate
+  REGEN_COVER_DELAY_MS: 3000,
+  REGEN_COVER_HP_PER_SEC: 12,
+  REGEN_SPRINT_SPEED_THRESHOLD: 7.5,
 
   // Predator seagulls (3 seconds to react when targeted!). Dives every
   // 5.5-9.5s; base 1-in-7 chance to target a real player (was 1-in-25),
@@ -129,8 +137,10 @@ export const GAME_CONSTANTS = {
 
   // ---- Arcade mega-pass -------------------------------------------------
   // Throwables. [G] smoke bomb, [H] coconut bomb (grenade).
+  // Smoke bombs: exactly 1 on spawn/respawn (respawn tops up to 1, never
+  // stacks above it); more only from ammo treasure boxes (+1 each).
   SMOKE_BOMB_START: 1,
-  SMOKE_BOMB_MAX: 3,
+  SMOKE_BOMB_MAX: 3, // max carry, reachable only via treasure boxes
   SMOKE_CLOUD_RADIUS: 6.5,
   SMOKE_CLOUD_MS: 7500,
   THROW_COOLDOWN_MS: 800,
@@ -172,13 +182,17 @@ export const GAME_CONSTANTS = {
   GOLDEN_SPEED: 8.6,
 
   // Taunts [1-4]: proximity squeaks + speech bubble.
-  // Easter egg: the Kraken. Continuous time in water (wading movement
-  // still counts; leaving resets) beyond 5s summons a tentacle slap:
-  // 0.9s warning (bubbles/shadow/rumble — reaching sand dodges it), then
-  // -50 HP and a knockback kick toward shore. No help-text mention.
-  KRAKEN_WATER_MS: 5000,
-  KRAKEN_WARN_MS: 900,
-  KRAKEN_DAMAGE: 50,
+  // Easter egg: the Kraken. Entering the water rolls a random reaction
+  // threshold in [2s, 5s] (re-rolled every entry; leaving resets). While
+  // the timer runs, bubbles churn around the player, intensifying as the
+  // threshold nears. Then a very short 0.4s warning and a fast tentacle
+  // slap: INSTANT KILL regardless of HP if still in the water, corpse
+  // flung toward shore. Reaching sand before the slap dodges it.
+  // No help-text mention.
+  KRAKEN_WATER_MIN_MS: 2000,
+  KRAKEN_WATER_MAX_MS: 5000,
+  KRAKEN_WARN_MS: 400,
+  KRAKEN_BUBBLE_INTERVAL_MS: 400, // bubble tell events while timer runs
   KRAKEN_KNOCKBACK: 15,
   KRAKEN_DEPTH: -0.25, // terrain height below this counts as "in the water"
   KRAKEN_PLAYER_COOLDOWN_MS: 20000,

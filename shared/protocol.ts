@@ -458,6 +458,16 @@ export interface TauntEvent {
   z: number;
 }
 
+/** Bubbling tell around a player whose kraken timer is running. */
+export interface KrakenBubblesEvent {
+  type: 'kraken_bubbles';
+  targetId: string;
+  x: number;
+  z: number;
+  /** 0..1, elapsed / rolled threshold; bubbles intensify as it nears 1. */
+  intensity: number;
+}
+
 export interface KrakenWarnEvent {
   type: 'kraken_warn';
   targetId: string;
@@ -497,6 +507,7 @@ export type GameEffectEvent =
   | RoundStartEvent
   | GoldenSpawnEvent
   | TauntEvent
+  | KrakenBubblesEvent
   | KrakenWarnEvent
   | KrakenStrikeEvent;
 

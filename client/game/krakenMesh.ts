@@ -7,8 +7,8 @@ import { createStylizedMaterial } from './toonMaterials';
  * head with two huge eyes surfaces behind it to watch. Procedural, toon-
  * coherent, no assets. Animation is a small phase machine driven by the
  * server's kraken_warn / kraken_strike events:
- *   warn (0.9s): shadow grows, head rises, tentacle tip pokes up
- *   strike (~0.5s): tentacle arches and slaps down on the strike point
+ *   warn (0.4s): shadow grows, head rises, tentacle tip pokes up
+ *   strike (~0.3s): tentacle arches and slaps down fast on the strike point
  *   retract (~1.1s): everything sinks back under the waves
  */
 
@@ -202,7 +202,7 @@ export class KrakenVisual {
     this.phaseTime += dt;
     const shadowMatRef = this.shadow.material as THREE.MeshBasicMaterial;
     if (this.phase === 'warn') {
-      const t = Math.min(1, this.phaseTime / 0.9);
+      const t = Math.min(1, this.phaseTime / 0.4);
       shadowMatRef.opacity = 0.42 * t;
       this.shadow.scale.setScalar(0.3 + t * 1.05);
       // Tentacle tip pokes up, head begins to surface, everything trembles.
@@ -212,14 +212,14 @@ export class KrakenVisual {
       if (this.phaseTime > 2.4) this.beginStrike(); // safety if strike event lost
     } else if (this.phase === 'strike') {
       const t = this.phaseTime;
-      const rise = Math.min(1, 0.32 + t * 2.6);
-      const slapT = Math.max(0, Math.min(1, (t - 0.34) / 0.2));
+      const rise = Math.min(1, 0.32 + t * 4.2);
+      const slapT = Math.max(0, Math.min(1, (t - 0.16) / 0.13));
       const slap = slapT * slapT;
       if (slapT >= 1 && !this.slapped) this.slapped = true;
       shadowMatRef.opacity = 0.42;
-      this.pose(rise, slap, Math.min(1, 0.55 + t * 1.4));
+      this.pose(rise, slap, Math.min(1, 0.55 + t * 2.2));
       this.group.position.y = 0;
-      if (t > 0.85) {
+      if (t > 0.6) {
         this.phase = 'retract';
         this.phaseTime = 0;
       }
