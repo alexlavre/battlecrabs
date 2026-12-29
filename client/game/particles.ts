@@ -1056,11 +1056,15 @@ export class ParticleSystem {
     this.spawnSplatterDecal(x, z, 1.6, 7);
   }
 
-  /** Lava fountain at the crater when the volcano erupts. */
+  /**
+   * Lava fountain burst at the crater when the volcano erupts. The
+   * continuous spit/bombs/slope splashes live in volcano.ts; this is
+   * the opening explosion that sells the onset.
+   */
   public spawnVolcanoEruption(x: number, y: number, z: number): void {
-    this.spawnFlash(0xff7a26, 120, 130, x, y + 4, z, 0.7);
+    this.spawnFlash(0xff7a26, 170, 150, x, y + 4, z, 0.85);
     // Molten blobs thrown skyward, raining back into the crater.
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < 130; i++) {
       const mesh = this.obtainMesh(
         i % 3 === 0 ? shardGeo : sparkGeo,
         i % 4 === 0 ? flashMat : i % 2 === 0 ? sparkMat : emberMat
@@ -1083,7 +1087,7 @@ export class ParticleSystem {
       });
     }
     // Dark ash puffs billowing out of the crater.
-    for (let i = 0; i < 26; i++) {
+    for (let i = 0; i < 40; i++) {
       const mesh = this.obtainMesh(puffGeo, darkSmokeMat);
       if (!mesh) break;
       const a = Math.random() * Math.PI * 2;

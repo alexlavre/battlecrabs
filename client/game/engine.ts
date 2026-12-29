@@ -2631,7 +2631,7 @@ export class BattleCrabsEngine {
         : this.volcanoState.phase === 'warning'
           ? 0.25 + this.volcanoState.phaseRatio * 0.75
           : 0;
-    this.island.update(timeSec, this.joined ? this.px : undefined, this.joined ? this.pz : undefined, volcanoIntensity);
+    this.island.update(timeSec, this.joined ? this.px : undefined, this.joined ? this.pz : undefined, volcanoIntensity, this.volcanoState.phase);
     this.updateVolcanoVisuals(now, timeSec);
 
     // Update diving predator seagulls & compute directional screen-border warning if one targets us!

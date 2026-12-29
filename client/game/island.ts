@@ -22,11 +22,18 @@ import {
   getSandTexture,
   getWoodTexture,
 } from './toonMaterials';
+import { buildVolcanoIsland, volcanoSurfaceYAtRadius, type VolcanoPhase } from './volcano';
 
 export interface IslandVisuals {
   group: THREE.Group;
   /** volcanoIntensity: 0 idle, 0..1 warning build-up, 1 erupting. */
-  update: (time: number, playerX?: number, playerZ?: number, volcanoIntensity?: number) => void;
+  update: (
+    time: number,
+    playerX?: number,
+    playerZ?: number,
+    volcanoIntensity?: number,
+    volcanoPhase?: VolcanoPhase
+  ) => void;
 }
 
 export function createIslandVisuals(): IslandVisuals {
@@ -93,12 +100,49 @@ export function createIslandVisuals(): IslandVisuals {
     group.add(buildBeachProp(p));
   }
 
-  // 9. Volcano island offshore (eruption event set dressing)
+  // 9. Volcano island offshore (eruption event; see volcano.ts)
   const volcano = buildVolcanoIsland();
   group.add(volcano.group);
+  // Dressing: basalt boulders + palms on the green skirt, seated on the
+  // cone surface profile exported by the volcano module.
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 + Math.sin(i * 7.3) * 0.2;
+    const r = VOLCANO_ISLAND.radius * (0.6 + (i % 4) * 0.1);
+    const rock = buildRock({
+      x: 0, y: 0, z: 0,
+      scaleX: 1.6 + (i % 3), scaleY: 1.3 + (i % 4) * 0.6, scaleZ: 1.6 + (i % 2),
+      rotation: a * 3, variant: i % 3,
+    });
+    rock.position.set(
+      VOLCANO_ISLAND.x + Math.cos(a) * r,
+      Math.max(0.2, volcanoSurfaceYAtRadius(r) - 0.6),
+      VOLCANO_ISLAND.z + Math.sin(a) * r
+    );
+    group.add(rock);
+  }
+  for (let i = 0; i < 7; i++) {
+    const a = (i / 7) * Math.PI * 2 + 0.4;
+    const r = VOLCANO_ISLAND.radius * 0.9;
+    const { tree } = buildPalmTree({
+      x: 0, y: 0, z: 0, height: 5.5 + (i % 3), lean: 0.16,
+      rotation: a, fronds: 7, coconuts: 2,
+    });
+    tree.position.set(
+      VOLCANO_ISLAND.x + Math.cos(a) * r,
+      Math.max(0.3, volcanoSurfaceYAtRadius(r) - 0.4),
+      VOLCANO_ISLAND.z + Math.sin(a) * r
+    );
+    group.add(tree);
+  }
 
-  const update = (time: number, playerX?: number, playerZ?: number, volcanoIntensity = 0) => {
-    volcano.update(time, volcanoIntensity);
+  const update = (
+    time: number,
+    playerX?: number,
+    playerZ?: number,
+    volcanoIntensity = 0,
+    volcanoPhase: VolcanoPhase = 'idle'
+  ) => {
+    volcano.update(time, volcanoIntensity, volcanoPhase);
     terrain.uniforms.uTime.value = time;
     for (const p of animatedPalms) {
       p.crown.rotation.z = Math.sin(time * 1.25 + p.phase) * 0.06;
@@ -852,210 +896,4 @@ function buildBeachProp(p: BeachProp): THREE.Group {
   }
 
   return g;
-}
-
-// ---------------------------------------------------------------------------
-// Volcano island: offshore cone with lava crater, idle smoke wisp, foam
-// ring. Eruption intensity (0 idle, 0..1 warning, 1 erupting) drives crater
-// glow, lava streams, smoke column and a permanent crater point light
-// (always in the scene, so light count never changes).
-// ---------------------------------------------------------------------------
-function buildVolcanoIsland(): {
-  group: THREE.Group;
-  update: (time: number, intensity: number) => void;
-} {
-  const group = new THREE.Group();
-  const { x: vx, z: vz, radius, height, craterY, craterRadius } = VOLCANO_ISLAND;
-  group.position.set(vx, 0, vz);
-
-  // Sandy base skirt fading into the sea.
-  const baseGeo = new THREE.ConeGeometry(radius * 1.18, 7, 40, 3);
-  const base = new THREE.Mesh(
-    baseGeo,
-    createStylizedMaterial(0xd9b878, { map: getSandTexture(), roughness: 0.95 })
-  );
-  base.position.y = -1.6;
-  group.add(base);
-
-  // Main cone: displaced vertices + vertex colors (green skirt, dark
-  // basalt upper slopes, ash near the crater).
-  const coneGeo = new THREE.ConeGeometry(radius, height, 56, 14, true);
-  const pos = coneGeo.attributes.position as THREE.BufferAttribute;
-  const colors = new Float32Array(pos.count * 3);
-  const cGreen = new THREE.Color(0x4d7a3d);
-  const cRock = new THREE.Color(0x55483f);
-  const cAsh = new THREE.Color(0x2e2723);
-  const tmp = new THREE.Color();
-  for (let i = 0; i < pos.count; i++) {
-    const px = pos.getX(i);
-    const py = pos.getY(i);
-    const pz = pos.getZ(i);
-    const t = (py + height / 2) / height; // 0 base, 1 peak
-    const angle = Math.atan2(pz, px);
-    const ridge =
-      Math.sin(angle * 7 + t * 4) * 0.9 +
-      Math.sin(angle * 13 - t * 7) * 0.45 +
-      Math.sin(angle * 3 + 1.2) * 1.1;
-    const radial = Math.hypot(px, pz);
-    if (radial > 0.01) {
-      const push = 1 + (ridge * (1 - t * 0.6)) / Math.max(4, radial);
-      pos.setX(i, px * push);
-      pos.setZ(i, pz * push);
-    }
-    // Flatten the peak into a crater rim.
-    if (t > 0.9) pos.setY(i, py - (t - 0.9) * height * 0.55);
-    if (t < 0.34) tmp.copy(cGreen).lerp(cRock, Math.max(0, (t - 0.16) / 0.18));
-    else tmp.copy(cRock).lerp(cAsh, Math.min(1, (t - 0.34) / 0.5));
-    const shade = 0.9 + 0.1 * Math.sin(angle * 17 + t * 22);
-    colors[i * 3] = tmp.r * shade;
-    colors[i * 3 + 1] = tmp.g * shade;
-    colors[i * 3 + 2] = tmp.b * shade;
-  }
-  coneGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  coneGeo.computeVertexNormals();
-  const cone = new THREE.Mesh(
-    coneGeo,
-    createStylizedMaterial(0xffffff, {
-      map: getRockTexture(),
-      bumpMap: getRockTexture(),
-      bumpScale: 1.4,
-      flatShading: true,
-      roughness: 0.96,
-      vertexColors: true,
-    })
-  );
-  cone.position.y = height / 2 - 2.5;
-  group.add(cone);
-
-  // Crater rim torus + glowing lava disc inside.
-  const rim = new THREE.Mesh(
-    new THREE.TorusGeometry(craterRadius, 1.7, 8, 28),
-    createStylizedMaterial(0x3a302a, { map: getRockTexture(), flatShading: true, roughness: 0.97 })
-  );
-  rim.rotation.x = Math.PI / 2;
-  rim.position.y = craterY;
-  group.add(rim);
-
-  const lavaMat = new THREE.MeshBasicMaterial({ color: 0xff5a14 });
-  const lavaDisc = new THREE.Mesh(new THREE.CircleGeometry(craterRadius * 0.94, 28), lavaMat);
-  lavaDisc.rotation.x = -Math.PI / 2;
-  lavaDisc.position.y = craterY - 0.7;
-  group.add(lavaDisc);
-
-  // Lava streams: thin emissive ribbons running down the slopes.
-  const streamMat = new THREE.MeshBasicMaterial({
-    color: 0xff6a1e, transparent: true, opacity: 0.55,
-  });
-  const streams: THREE.Mesh[] = [];
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2 + 0.7;
-    const len = height * (0.42 + (i % 3) * 0.09);
-    const stream = new THREE.Mesh(new THREE.PlaneGeometry(1.1 + (i % 2) * 0.5, len, 1, 6), streamMat);
-    const slope = Math.atan2(radius, height);
-    const midT = 0.78;
-    const midR = radius * (1 - midT) + 0.6;
-    stream.position.set(
-      Math.cos(a) * midR,
-      craterY - len * 0.42,
-      Math.sin(a) * midR
-    );
-    stream.rotation.y = -a + Math.PI / 2;
-    stream.rotation.x = -slope * 0.92;
-    group.add(stream);
-    streams.push(stream);
-  }
-
-  // Scattered basalt boulders + a few palms on the green skirt.
-  for (let i = 0; i < 14; i++) {
-    const a = (i / 14) * Math.PI * 2 + Math.sin(i * 7.3) * 0.2;
-    const r = radius * (0.62 + (i % 4) * 0.09);
-    const rock = buildRock({
-      x: 0, y: 0, z: 0,
-      scaleX: 1.6 + (i % 3), scaleY: 1.3 + (i % 4) * 0.6, scaleZ: 1.6 + (i % 2),
-      rotation: a * 3, variant: i % 3,
-    });
-    rock.position.set(Math.cos(a) * r, Math.max(0.4, height * (1 - r / radius) - 3.4), Math.sin(a) * r);
-    group.add(rock);
-  }
-  for (let i = 0; i < 7; i++) {
-    const a = (i / 7) * Math.PI * 2 + 0.4;
-    const r = radius * 0.88;
-    const { tree } = buildPalmTree({
-      x: 0, y: 0, z: 0, height: 5.5 + (i % 3), lean: 0.16,
-      rotation: a, fronds: 7, coconuts: 2,
-    });
-    tree.position.set(Math.cos(a) * r, 0.6, Math.sin(a) * r);
-    group.add(tree);
-  }
-
-  // Foam ring lapping the base.
-  const foamMat = new THREE.MeshBasicMaterial({
-    color: 0xf7f2e8, transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide,
-  });
-  const foam = new THREE.Mesh(new THREE.RingGeometry(radius * 1.02, radius * 1.24, 48), foamMat);
-  foam.rotation.x = -Math.PI / 2;
-  foam.position.y = 0.16;
-  foam.renderOrder = 2;
-  group.add(foam);
-
-  // Smoke column: soft sprites looping upward; idle wisp when calm,
-  // thick dark plume while warning/erupting.
-  const smokeCanvas = document.createElement('canvas');
-  smokeCanvas.width = 128;
-  smokeCanvas.height = 128;
-  const sctx = smokeCanvas.getContext('2d')!;
-  const grad = sctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-  grad.addColorStop(0, 'rgba(235,232,225,0.85)');
-  grad.addColorStop(0.55, 'rgba(210,206,198,0.45)');
-  grad.addColorStop(1, 'rgba(200,196,188,0)');
-  sctx.fillStyle = grad;
-  sctx.fillRect(0, 0, 128, 128);
-  const smokeTex = new THREE.CanvasTexture(smokeCanvas);
-  const smokeSprites: Array<{ sprite: THREE.Sprite; phase: number; drift: number }> = [];
-  for (let i = 0; i < 20; i++) {
-    const mat = new THREE.SpriteMaterial({
-      map: smokeTex, color: 0x8d857c, transparent: true, opacity: 0, depthWrite: false,
-    });
-    const sprite = new THREE.Sprite(mat);
-    sprite.renderOrder = 7;
-    group.add(sprite);
-    smokeSprites.push({ sprite, phase: i / 20, drift: Math.sin(i * 12.9) * 2.2 });
-  }
-
-  // Permanent crater light (intensity animated; never added/removed).
-  const craterLight = new THREE.PointLight(0xff6a22, 30, 95);
-  craterLight.position.set(0, craterY + 3, 0);
-  group.add(craterLight);
-
-  const lavaIdle = new THREE.Color(0xd94e10);
-  const lavaHot = new THREE.Color(0xffc21e);
-  const update = (time: number, intensity: number) => {
-    const k = Math.max(0, Math.min(1, intensity));
-    const pulse = 0.5 + 0.5 * Math.sin(time * (2 + k * 7));
-    lavaMat.color.copy(lavaIdle).lerp(lavaHot, 0.25 + k * 0.65 + pulse * 0.1);
-    lavaDisc.position.y = craterY - 0.7 + k * 0.55 + Math.sin(time * 3.1) * 0.08 * (0.3 + k);
-    streamMat.opacity = 0.4 + k * 0.55 + pulse * 0.08;
-    craterLight.intensity = 26 + k * 190 + pulse * (8 + k * 60);
-    foamMat.opacity = 0.38 + 0.16 * Math.sin(time * 1.6);
-    const foamScale = 1 + Math.sin(time * 0.9) * 0.018;
-    foam.scale.set(foamScale, foamScale, 1);
-    // Smoke: each sprite loops crater -> sky over ~9s, faster/darker
-    // and far more opaque as intensity rises.
-    for (const s of smokeSprites) {
-      const t = (time / (10 - k * 4.5) + s.phase) % 1;
-      const rise = 26 + k * 26;
-      s.sprite.position.set(
-        s.drift * t + t * t * 9,
-        craterY + 1.5 + t * rise,
-        Math.cos(s.phase * 40) * 2.4 * t
-      );
-      const scale = 5 + t * (13 + k * 15);
-      s.sprite.scale.setScalar(scale);
-      const mat = s.sprite.material as THREE.SpriteMaterial;
-      mat.color.setHex(k > 0.45 ? 0x4a423c : 0x8d857c);
-      mat.opacity = (0.1 + k * 0.42) * Math.sin(Math.min(1, t * 1.15) * Math.PI);
-    }
-  };
-
-  return { group, update };
 }
