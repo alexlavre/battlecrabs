@@ -831,6 +831,31 @@ export class ParticleSystem {
     this.spawnSandPuff(x, y, z, 7, 1.15);
   }
 
+  public spawnAnimalDeathBurst(x: number, y: number, z: number, dirX: number, dirZ: number): void {
+    for (let i = 0; i < 14; i++) {
+      const mat = i % 2 === 0 ? goreBrightMat : goreDarkMat;
+      const mesh = this.obtainMesh(dropGeo, mat);
+      if (!mesh) break;
+      mesh.position.set(x, y + 0.3, z);
+      const a = Math.atan2(dirZ, dirX) + (Math.random() - 0.5) * 2.2;
+      const spd = 2.4 + Math.random() * 5.2;
+      this.particles.push({
+        mesh,
+        vx: Math.cos(a) * spd,
+        vy: 2.2 + Math.random() * 4.2,
+        vz: Math.sin(a) * spd,
+        gravity: 19,
+        life: 0,
+        maxLife: 0.5 + Math.random() * 0.35,
+        startScale: 0.95,
+        endScale: 0.12,
+        spin: 12,
+        leaveSplatter: i % 3 === 0,
+      });
+    }
+    this.spawnSplatterDecal(x, z, 0.75);
+  }
+
 
   /** Dense smoke-bomb cloud: pooled soft sprites that grow, drift and fade. */
   public spawnSmokeCloud(x: number, y: number, z: number, radius: number, durationSec: number): void {
