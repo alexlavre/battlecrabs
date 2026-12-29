@@ -2528,6 +2528,9 @@ export class GameServer {
   }
 
   private startRound(now: number): void {
+    // Daily mutator rolls over at the first round after UTC midnight
+    // (02:00 Israel time), never mid-round. Env/?mutator= locks win.
+    if (!this.mutatorLocked) this.mutator = dailyMutator();
     this.roundNumber += 1;
     this.roundPhase = 'playing';
     this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
