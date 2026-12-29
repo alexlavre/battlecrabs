@@ -115,7 +115,7 @@ export function createIslandVisuals(): IslandVisuals {
     });
     rock.position.set(
       VOLCANO_ISLAND.x + Math.cos(a) * r,
-      Math.max(0.2, volcanoSurfaceYAtRadius(r) - 0.6),
+      Math.max(0.2, volcanoSurfaceYAtRadius(r, a) - 0.6),
       VOLCANO_ISLAND.z + Math.sin(a) * r
     );
     group.add(rock);
@@ -129,7 +129,7 @@ export function createIslandVisuals(): IslandVisuals {
     });
     tree.position.set(
       VOLCANO_ISLAND.x + Math.cos(a) * r,
-      Math.max(0.3, volcanoSurfaceYAtRadius(r) - 0.4),
+      Math.max(0.3, volcanoSurfaceYAtRadius(r, a) - 0.4),
       VOLCANO_ISLAND.z + Math.sin(a) * r
     );
     group.add(tree);

@@ -145,6 +145,12 @@ function createConeMaterial(uniforms: VolcanoUniforms): THREE.MeshStandardMateri
     bumpScale: 1.6,
     roughness: 0.96,
     metalness: 0.02,
+    // Explicitly opaque and double-sided: the cone must never vanish
+    // to alpha or winding issues (crater bowl faces inward anyway).
+    transparent: false,
+    opacity: 1,
+    depthWrite: true,
+    side: THREE.DoubleSide,
   });
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = uniforms.uTime;
@@ -181,8 +187,8 @@ function createConeMaterial(uniforms: VolcanoUniforms): THREE.MeshStandardMateri
              float arrival = (1.0 - t) / ${(1 - FLOW_TOE_T).toFixed(3)} * ${FLOW_FRONT_SEC.toFixed(1)};
              float age = uFlowTime - arrival;
              float passed = smoothstep(-0.7, 0.7, age) * step(${FLOW_TOE_T.toFixed(3)} - 0.06, t);
-             float active = step(volcHash(vec2(vVolc.z * 7.31, uFlowSeed)), 0.62);
-             gFlowMask = vVolc.y * active * passed;
+             float gullyActive = step(volcHash(vec2(vVolc.z * 7.31, uFlowSeed)), 0.62);
+             gFlowMask = vVolc.y * gullyActive * passed;
              gHeat = exp(-max(age, 0.0) / ${COOL_TAU_SEC.toFixed(1)}) * passed;
              // Cooled flow reads as near-black obsidian glass.
              diffuseColor.rgb = mix(
@@ -205,7 +211,7 @@ function createConeMaterial(uniforms: VolcanoUniforms): THREE.MeshStandardMateri
              // Glowing crack network on the upper cone, breathing with
              // eruption intensity (faint idle glow, fierce while erupting).
              float crackN = volcFbm(vVolcLocal.xz * 0.32 + vec2(0.0, vVolcLocal.y * 0.22));
-             float crack = smoothstep(0.045, 0.0, abs(crackN - 0.5))
+             float crack = 1.0 - smoothstep(0.0, 0.045, abs(crackN - 0.5))
                * smoothstep(0.32, 0.78, t);
              float breathe = 0.75 + 0.25 * sin(uTime * (1.6 + uIntensity * 5.0) + crackN * 21.0);
              totalEmissiveRadiance += heatRamp(0.5 + 0.34 * uIntensity)
@@ -407,9 +413,9 @@ function buildFlowRibbons(uniforms: VolcanoUniforms): THREE.Mesh {
       #include <fog_pars_fragment>
       ${HEAT_RAMP_GLSL}
       void main() {
-        float active = step(volcHash(vec2(vChannel * 7.31, uFlowSeed)), 0.62);
+        float flowActive = step(volcHash(vec2(vChannel * 7.31, uFlowSeed)), 0.62);
         float front = clamp(uFlowTime / ${FLOW_FRONT_SEC.toFixed(1)}, 0.0, 1.12);
-        float passed = smoothstep(front, front - 0.045, vUv.y);
+        float passed = 1.0 - smoothstep(front - 0.045, front, vUv.y);
         float age = uFlowTime - vUv.y * ${FLOW_FRONT_SEC.toFixed(1)};
         float heat = exp(-max(age, 0.0) / ${COOL_TAU_SEC.toFixed(1)}) * passed;
         // Scrolling molten texture; crust plates form as it cools.
@@ -422,7 +428,7 @@ function buildFlowRibbons(uniforms: VolcanoUniforms): THREE.Mesh {
         // Glossy obsidian sheen once cooled.
         col += vec3(0.10, 0.11, 0.13) * crust * pow(1.0 - abs(vUv.x), 2.0);
         float edge = pow(1.0 - abs(vUv.x), 1.4);
-        float alpha = edge * active * passed * uStreak * (0.6 + 0.4 * scroll);
+        float alpha = edge * flowActive * passed * uStreak * (0.6 + 0.4 * scroll);
         if (alpha < 0.01) discard;
         gl_FragColor = vec4(col, alpha);
         #include <fog_fragment>
@@ -471,7 +477,7 @@ function buildLavaLake(uniforms: VolcanoUniforms): THREE.Mesh {
         float r = length(p);
         // Slowly drifting crust plates with molten cracks between them.
         float n = volcFbm(vUv * 7.0 + vec2(uTime * 0.016, -uTime * 0.011));
-        float crack = smoothstep(0.07, 0.0, abs(n - 0.5));
+        float crack = 1.0 - smoothstep(0.0, 0.07, abs(n - 0.5));
         float plate = volcFbm(vUv * 3.4 - uTime * 0.006);
         float heat = 0.55 + 0.4 * uIntensity + 0.12 * sin(uTime * (1.4 + uIntensity * 4.0) + n * 17.0);
         vec3 col = mix(vec3(0.05, 0.03, 0.028), vec3(0.13, 0.07, 0.05), plate);
@@ -493,7 +499,23 @@ function buildLavaLake(uniforms: VolcanoUniforms): THREE.Mesh {
   return mesh;
 }
 
-export { surfaceYAtRadius as volcanoSurfaceYAtRadius };
+/**
+ * Exact cone surface height at a radial distance + angle, solving the
+ * same profile/ridge/carve math the geometry uses, so dressing (palms,
+ * boulders) sits on the rock instead of floating above the apron.
+ */
+export function volcanoSurfaceYAtRadius(r: number, angle?: number): number {
+  if (angle === undefined) return surfaceYAtRadius(r);
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) / 2;
+    // surfaceRadius decreases as t rises.
+    if (surfaceRadius(mid, angle, RADIUS, CRATER_R, 0) > r) lo = mid;
+    else hi = mid;
+  }
+  return ((lo + hi) / 2) * HEIGHT - 2.5;
+}
 
 const SPIT_COUNT = 240;
 const BOMB_COUNT = 26;
@@ -527,10 +549,12 @@ export function buildVolcanoIsland(): {
 
   // Main stratocone + parasitic flank cone (toward the crab island).
   const cone = new THREE.Mesh(buildConeGeometry(RADIUS, HEIGHT, CRATER_R, 0), coneMat);
+  cone.frustumCulled = false;
   group.add(cone);
   const flankAngle = Math.atan2(-VZ, -VX); // direction back to crab island
   const flank = new THREE.Mesh(buildConeGeometry(13.5, 12.5, 2.7, 4.2), coneMat);
   flank.position.set(Math.cos(flankAngle) * 25, -1.2, Math.sin(flankAngle) * 25);
+  flank.frustumCulled = false;
   group.add(flank);
   const flankGlowMat = new THREE.MeshBasicMaterial({ color: 0xd94e10 });
   const flankGlow = new THREE.Mesh(new THREE.CircleGeometry(2.2, 20), flankGlowMat);
