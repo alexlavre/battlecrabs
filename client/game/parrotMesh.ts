@@ -151,28 +151,56 @@ export class ParrotVisual {
       if (this.squawkSprite) this.squawkSprite.visible = false;
       return;
     }
+    const font = '800 34px "Nunito", "Trebuchet MS", sans-serif';
     const canvas = document.createElement('canvas');
-    canvas.width = 440;
-    canvas.height = 100;
     const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = 'rgba(250,245,234,0.95)';
-    roundRect(ctx, 20, 10, 400, 72, 26);
-    ctx.fill();
+    ctx.font = font;
+    const textW = Math.ceil(ctx.measureText(text).width);
+    const padX = 36;
+    const margin = 12;
+    const boxW = Math.max(260, textW + padX * 2);
+    const boxH = 74;
+    const tailH = 14;
+
+    canvas.width = boxW + margin * 2;
+    canvas.height = boxH + margin * 2 + tailH;
+
+    // Re-apply font after resizing canvas (canvas resize resets context state)
+    ctx.font = font;
+    ctx.fillStyle = 'rgba(250, 245, 234, 0.96)';
     ctx.strokeStyle = '#c22e2e';
     ctx.lineWidth = 5;
-    roundRect(ctx, 20, 10, 400, 72, 26);
+    roundRect(ctx, margin, margin, boxW, boxH, 24);
+    ctx.fill();
     ctx.stroke();
+
+    // Small speech pointer tail at bottom center
+    const cx = canvas.width / 2;
+    const botY = margin + boxH;
+    ctx.beginPath();
+    ctx.moveTo(cx - 12, botY - 2);
+    ctx.lineTo(cx, botY + tailH);
+    ctx.lineTo(cx + 12, botY - 2);
+    ctx.closePath();
+    ctx.fill();
+
     ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
     ctx.fillStyle = '#8f1414';
-    ctx.font = 'bold 38px "Nunito", sans-serif';
-    ctx.fillText(text, 220, 60);
+    ctx.fillText(text, cx, margin + boxH / 2 + 1, boxW - padX);
+
     const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+
+    const worldH = 0.78;
+    const worldW = worldH * (canvas.width / canvas.height);
+
     if (!this.squawkSprite) {
       this.squawkSprite = new THREE.Sprite(
         new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })
       );
-      this.squawkSprite.scale.set(3.2, 0.73, 1);
-      this.squawkSprite.position.set(0, 1.35, 0);
+      this.squawkSprite.position.set(0, 1.38, 0);
       this.squawkSprite.renderOrder = 14;
       this.root.add(this.squawkSprite);
     } else {
@@ -181,6 +209,7 @@ export class ParrotVisual {
       mat.map = tex;
       mat.needsUpdate = true;
     }
+    this.squawkSprite.scale.set(worldW, worldH, 1);
     this.squawkSprite.visible = true;
   }
 
