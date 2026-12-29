@@ -194,17 +194,6 @@ export const GAME_CONSTANTS = {
   STREAK_WINDOW_MS: 12000, // chain window; PAUSED while dead (8s respawn) and restored on respawn
   STREAK_BONUS_CAP: 5,
 
-  // Solo rival bots: when exactly one human is online, two player-like
-  // rival crabs hunt them. Fair by design: reaction delay, aim error,
-  // slower trigger than a human, same weapons/damage.
-  BOT_COUNT: 2,
-  BOT_REACTION_MS: 650, // delay after spotting the human before first shot
-  BOT_SHOT_INTERVAL_MIN_MS: 950,
-  BOT_SHOT_INTERVAL_MAX_MS: 1650,
-  BOT_AIM_ERROR_RAD: 0.045, // gaussian-ish aim wobble per shot
-  BOT_ENGAGE_RANGE: 30,
-  BOT_PREFERRED_RANGE: 13,
-
   // Golden crab event. Env override for tests: GOLDEN_INTERVAL_MS.
   GOLDEN_INTERVAL_MIN_MS: 180000,
   GOLDEN_INTERVAL_MAX_MS: 240000,

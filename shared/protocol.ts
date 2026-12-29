@@ -402,12 +402,6 @@ export interface KillEvent {
   dirZ: number;
 }
 
-export interface RivalsEvent {
-  type: 'rivals';
-  /** true: solo rivals arrived; false: they retreated (friend joined). */
-  arrived: boolean;
-}
-
 export interface BuryCompleteEvent {
   type: 'bury_complete';
   crabId: string;
@@ -635,8 +629,7 @@ export type GameEffectEvent =
   | KrakenStrikeEvent
   | DevilTransformEvent
   | KarmaEvent
-  | ParrotSquawkEvent
-  | RivalsEvent;
+  | ParrotSquawkEvent;
 
 export type ServerMessage =
   | {

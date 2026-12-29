@@ -1915,16 +1915,6 @@ export class BattleCrabsEngine {
         break;
       }
 
-      case 'rivals': {
-        this.callbacks.onBigBanner(
-          ev.arrived ? '🦀 RIVAL CRABS INBOUND' : '🦀 RIVALS RETREAT',
-          ev.arrived
-            ? 'Clawdia and Sir Pinchalot are hunting you. Good luck.'
-            : 'A friend joined, so the rivals melted into the crowd.',
-          ev.arrived ? 'danger' : 'stealth'
-        );
-        break;
-      }
       case 'parrot_squawk': {
         const d = distToPlayer(ev.x, ev.z);
         if (d <= GAME_CONSTANTS.PARROT_NOISE_RADIUS) {
