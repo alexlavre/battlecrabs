@@ -10,6 +10,7 @@ export type CrabActionState =
   | 'wade'
   | 'bury_gun'
   | 'loot_box'
+  | 'smoking'
   | 'burrowed'
   | 'knife_slash'
   | 'dead';
@@ -30,19 +31,22 @@ export type HitZone = 'head' | 'body' | 'limb';
 // code never sees the compact form. Server and client ship together, so the
 // tuple layout only needs to stay in sync within this file.
 //
-// CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, chatText?]
+// CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, flags, chatText?]
+// flags bit 0: cigarette-buffed (easter egg; cigarette visible in claw).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
   'idle', 'walk', 'panic', 'jump', 'roll', 'cover', 'dig', 'talk', 'wade',
-  'bury_gun', 'loot_box', 'burrowed', 'knife_slash', 'dead',
+  'bury_gun', 'loot_box', 'smoking', 'burrowed', 'knife_slash', 'dead',
 ];
 export const WEAPON_STATE_ORDER: WeaponVisualState[] = ['hidden', 'pistol', 'shotgun', 'knife'];
 
 export type CrabWire = [
-  string, number, number, number, number, number, number, number, number, number,
+  string, number, number, number, number, number, number, number, number, number, number,
   (string | undefined)?,
 ];
+// [id, x, y, z, rotY, available(0|1)] — shipwreck cigarette packs (easter egg)
+export type CigarettePackWire = [string, number, number, number, number, number];
 // [id, x, y, z, rotY, pitch, phaseIdx(0=dive,1=escape), targetId, targetX, targetZ]
 export type SeagullWire = [string, number, number, number, number, number, number, string, number, number];
 // [id, x, y, z, rotY]
@@ -65,7 +69,8 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     state: CRAB_STATE_ORDER[c[7]] ?? 'idle',
     weapon: WEAPON_STATE_ORDER[c[8]] ?? 'hidden',
     buryProgress: c[9],
-    chatText: c[10],
+    smokeBuffed: ((c[10] ?? 0) & 1) === 1,
+    chatText: c[11],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
     id: g[0], x: g[1], y: g[2], z: g[3], rotY: g[4], pitch: g[5],
@@ -77,6 +82,9 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
   }));
   // Leaderboard is only sent when it changes (or first snapshot for a client);
   // undefined means "keep the previous one".
+  const cigarettePacks: CigarettePackSnapshot[] = ((raw.cigarettePacks ?? []) as CigarettePackWire[]).map(
+    (pk) => ({ id: pk[0], x: pk[1], y: pk[2], z: pk[3], rotY: pk[4], available: pk[5] === 1 })
+  );
   const leaderboard: LeaderboardEntry[] | undefined = raw.leaderboard
     ? (raw.leaderboard as LeaderboardWire[]).map((e) => ({
         id: e[0], name: e[1], playerKills: e[2], npcKills: e[3], score: e[4], alive: e[5] === 1,
@@ -88,6 +96,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     crabs,
     seagulls,
     ammoBoxes,
+    cigarettePacks,
     shotgunPickup: raw.shotgunPickup ?? null,
     self: raw.self,
     leaderboard: leaderboard as LeaderboardEntry[],
@@ -110,6 +119,8 @@ export interface CrabSnapshot {
   state: CrabActionState;
   weapon: WeaponVisualState;
   buryProgress: number;
+  /** Easter-egg cigarette buff active: cigarette visible in the claw. */
+  smokeBuffed: boolean;
   chatText?: string;
 }
 
@@ -143,6 +154,15 @@ export interface AmmoBoxSnapshot {
   rotY: number;
 }
 
+export interface CigarettePackSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  available: boolean;
+}
+
 export interface ShotgunPickupSnapshot {
   id: string;
   x: number;
@@ -165,6 +185,8 @@ export interface SelfPlayerState {
   weapon: WeaponVisualState;
   buryProgress: number;
   lootProgress: number;
+  smokeProgress: number;
+  smokeBuffRemainingMs: number;
   burrowRemainingMs: number;
   burrowCooldownMs: number;
   rollCooldownMs: number;
@@ -253,6 +275,14 @@ export interface BoxLootedEvent {
   z: number;
 }
 
+export interface SmokeCompleteEvent {
+  type: 'smoke_complete';
+  crabId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface ShotgunPickedEvent {
   type: 'shotgun_picked';
   crabId: string;
@@ -286,6 +316,7 @@ export type GameEffectEvent =
   | KillEvent
   | BuryCompleteEvent
   | BoxLootedEvent
+  | SmokeCompleteEvent
   | ShotgunPickedEvent
   | SeagullSwoopEvent
   | DodgeEvent;
@@ -311,6 +342,7 @@ export type ServerMessage =
       crabs: CrabSnapshot[];
       seagulls: PredatorSeagullSnapshot[];
       ammoBoxes: AmmoBoxSnapshot[];
+      cigarettePacks: CigarettePackSnapshot[];
       shotgunPickup: ShotgunPickupSnapshot | null;
       self?: SelfPlayerState;
       leaderboard: LeaderboardEntry[];
@@ -360,6 +392,13 @@ export type ClientMessage =
     }
   | {
       type: 'loot_cancel';
+    }
+  | {
+      type: 'smoke_start';
+      packId: string;
+    }
+  | {
+      type: 'smoke_cancel';
     }
   | {
       type: 'pickup_shotgun';

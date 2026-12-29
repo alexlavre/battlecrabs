@@ -131,3 +131,84 @@ export function buildShotgunPickupVisual(): {
   group.add(weaponPivot, ring, glow);
   return { group, weaponPivot, ring };
 }
+
+// ---------------------------------------------------------------------------
+// Easter egg: cigarette packs scattered by the shipwreck. Small red/white
+// boxes with a procedural canvas label and a couple of loose cigarettes in
+// the sand. Deliberately no beacon ring: finding them is the joke.
+// ---------------------------------------------------------------------------
+
+let cigPackLabelTex: THREE.CanvasTexture | null = null;
+function getCigPackLabelTexture(): THREE.CanvasTexture {
+  if (cigPackLabelTex) return cigPackLabelTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#f4efe4';
+  ctx.fillRect(0, 0, 128, 160);
+  ctx.fillStyle = '#c1272d';
+  ctx.fillRect(0, 0, 128, 52);
+  ctx.fillRect(0, 118, 128, 42);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 25px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('CRAB', 64, 36);
+  ctx.fillStyle = '#8e1f24';
+  ctx.font = 'bold 19px Georgia, serif';
+  ctx.fillText('FILTER', 64, 84);
+  ctx.font = '11px Georgia, serif';
+  ctx.fillStyle = '#5c5546';
+  ctx.fillText('20 SMOKES', 64, 104);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 12px Georgia, serif';
+  ctx.fillText('WRECK BRAND', 64, 143);
+  cigPackLabelTex = new THREE.CanvasTexture(canvas);
+  cigPackLabelTex.colorSpace = THREE.SRGBColorSpace;
+  cigPackLabelTex.anisotropy = 4;
+  return cigPackLabelTex;
+}
+
+const cigPackSideMat = createStylizedMaterial(0xc1272d, { roughness: 0.65 });
+const cigPaperMat = createStylizedMaterial(0xf7f3e8, { roughness: 0.8 });
+const cigFilterMat = createStylizedMaterial(0xd9a05b, { roughness: 0.8 });
+
+export function buildCigarettePackVisual(): THREE.Group {
+  const group = new THREE.Group();
+  const labelMat = createStylizedMaterial(0xffffff, {
+    map: getCigPackLabelTexture(),
+    roughness: 0.6,
+  });
+  // Lying flat in the sand, label up: [side, side, top(label), bottom, side, side]
+  const pack = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.16, 0.72), [
+    cigPackSideMat,
+    cigPackSideMat,
+    labelMat,
+    cigPackSideMat,
+    cigPackSideMat,
+    cigPackSideMat,
+  ]);
+  pack.position.y = 0.09;
+  pack.rotation.z = 0.06;
+  pack.castShadow = true;
+  pack.receiveShadow = true;
+  group.add(pack);
+
+  // Two loose cigarettes spilled beside the pack.
+  for (const [lx, lz, rot] of [
+    [0.42, 0.18, 0.5],
+    [0.36, -0.22, 1.15],
+  ] as const) {
+    const cig = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 6), cigPaperMat);
+    body.rotation.z = Math.PI / 2;
+    const filter = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.14, 6), cigFilterMat);
+    filter.rotation.z = Math.PI / 2;
+    filter.position.x = 0.27;
+    cig.add(body, filter);
+    cig.position.set(lx, 0.045, lz);
+    cig.rotation.y = rot;
+    group.add(cig);
+  }
+  return group;
+}

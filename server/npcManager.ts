@@ -398,7 +398,7 @@ export class NpcManager {
       // weaponIdx 0 = hidden, buryProgress 0: NPCs never carry guns.
       const wire: CrabWire = [
         npc.id, round2(npc.x), round2(npc.y), round2(npc.z), round2(npc.rotY),
-        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0,
+        round2(npc.scale), Math.round(npc.hp), crabStateIndex(npc.state), 0, 0, 0, // flags: NPCs never smoke
       ];
       if (npc.chatText) wire.push(npc.chatText);
       out.push(wire);

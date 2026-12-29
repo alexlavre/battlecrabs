@@ -63,6 +63,14 @@ export interface ShipwreckPlacement {
   rotation: number;
 }
 
+export interface CigarettePackProp {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  rotation: number;
+}
+
 export interface BushProp {
   x: number;
   y: number;
@@ -89,6 +97,7 @@ export interface WorldLayout {
   starfish: StarfishProp[];
   shells: ShellProp[];
   props: BeachProp[];
+  cigarettePacks: CigarettePackProp[];
   colliders: CircleCollider[];
 }
 
@@ -205,6 +214,21 @@ export function getWorldLayout(): WorldLayout {
       radius: offset === -5.2 || offset === 4.8 ? 2.6 : 3.3,
     });
   }
+
+  // Easter egg: a few cigarette packs scattered in the sand around the
+  // wreck (south-west, south, south-east and north of the hull). Fixed
+  // offsets so client props and server proximity validation always agree.
+  // No colliders: they are small ground litter you walk right up to.
+  const cigarettePacks: CigarettePackProp[] = [
+    { dx: -7.5, dz: 4.5, rotation: 0.7 },
+    { dx: -4.0, dz: 7.5, rotation: 2.4 },
+    { dx: 3.0, dz: 7.0, rotation: 1.2 },
+    { dx: -3.0, dz: -7.0, rotation: 2.9 },
+  ].map((o, i) => {
+    const x = shipX + o.dx;
+    const z = shipZ + o.dz;
+    return { id: `cig_${i}`, x, y: getTerrainHeight(x, z), z, rotation: o.rotation };
+  });
 
   const isTooCloseToCollider = (x: number, z: number, minGap: number): boolean => {
     for (const c of colliders) {
@@ -532,6 +556,7 @@ export function getWorldLayout(): WorldLayout {
     starfish,
     shells,
     props,
+    cigarettePacks,
     colliders,
   };
   return cachedWorldLayout;

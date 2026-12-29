@@ -34,6 +34,11 @@ const knifeBladeMat = createStylizedMaterial(0xcbd6e0, { roughness: 0.25, metaln
 const knifeHiltMat = createStylizedMaterial(0x472916, { roughness: 0.85 });
 const sandMoundMat = createStylizedMaterial(0xd4b685, { roughness: 0.92 });
 
+// Easter-egg cigarette (held in the left claw while smoking / buffed)
+const cigPaperMat = createStylizedMaterial(0xf7f3e8, { roughness: 0.8 });
+const cigFilterMat = createStylizedMaterial(0xd9a05b, { roughness: 0.8 });
+const cigEmberMat = new THREE.MeshBasicMaterial({ color: 0xff7a26 });
+
 // Shared primitive geometries
 const bodyGeo = new THREE.SphereGeometry(0.68, 16, 12);
 bodyGeo.scale(1.22, 0.58, 0.96);
@@ -104,6 +109,19 @@ function buildFlintlockPistol(): THREE.Group {
   return g;
 }
 
+function buildCigarette(): THREE.Group {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.4, 6), cigPaperMat);
+  body.rotation.x = Math.PI / 2;
+  const filter = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.13, 6), cigFilterMat);
+  filter.rotation.x = Math.PI / 2;
+  filter.position.z = -0.25;
+  const ember = new THREE.Mesh(new THREE.SphereGeometry(0.042, 6, 5), cigEmberMat);
+  ember.position.z = 0.21;
+  g.add(body, filter, ember);
+  return g;
+}
+
 function buildSmallKnife(): THREE.Group {
   const g = new THREE.Group();
 
@@ -139,6 +157,7 @@ export class CrabVisual {
   private readonly pistolInClaw: THREE.Group;
   private readonly shotgunInClaw: THREE.Group;
   private readonly knifeInClaw: THREE.Group;
+  private readonly cigaretteInClaw: THREE.Group;
   private readonly droppedPistol: THREE.Group;
   private readonly droppedShotgun: THREE.Group;
   private readonly buryMound: THREE.Mesh;
@@ -185,6 +204,7 @@ export class CrabVisual {
   public state: CrabActionState = 'idle';
   public weapon: WeaponVisualState = 'hidden';
   public buryProgress = 0;
+  public smokeBuffed = false;
 
   private prevPosX = 0;
   private prevPosZ = 0;
@@ -279,6 +299,13 @@ export class CrabVisual {
     this.knifeInClaw.scale.setScalar(1.32);
     this.knifeInClaw.visible = false;
     this.rightClaw.add(this.knifeInClaw);
+
+    // Easter-egg cigarette in the LEFT claw (right claw keeps the weapon)
+    this.cigaretteInClaw = buildCigarette();
+    this.cigaretteInClaw.position.set(-0.04, 0.16, 0.62);
+    this.cigaretteInClaw.rotation.x = -0.25;
+    this.cigaretteInClaw.visible = false;
+    this.leftClaw.add(this.cigaretteInClaw);
 
     // Dropped firearm + growing sand mound during Hold-E bury
     this.droppedPistol = buildFlintlockPistol();
@@ -577,6 +604,8 @@ export class CrabVisual {
     this.pistolInClaw.visible = this.weapon === 'pistol' && !isBurying && !fullyUnderground;
     this.shotgunInClaw.visible = this.weapon === 'shotgun' && !isBurying && !fullyUnderground;
     this.knifeInClaw.visible = (this.weapon === 'knife' || this.slashAnim > 0.05) && !fullyUnderground;
+    this.cigaretteInClaw.visible =
+      (this.state === 'smoking' || this.smokeBuffed) && !fullyUnderground;
 
     this.burrowMound.visible = this.burrowDepth > 0.04;
     if (this.burrowMound.visible) {
@@ -645,6 +674,18 @@ export class CrabVisual {
         this.leftClaw.rotation.y = 0.35;
         this.rightClaw.rotation.x = 0.42 - scoop * 0.52;
         this.rightClaw.rotation.y = -0.35;
+      } else if (this.state === 'smoking') {
+        // Easter egg: left claw raises the cigarette to the mouth in a slow
+        // puff cycle, body leans back, slight contented sway.
+        const puff = 0.5 + 0.5 * Math.sin(time * 2.1 + this.animPhase * 0.1);
+        const lift = puff * puff * (3 - 2 * puff); // smoothstep the raise
+        this.bodyPivot.position.y = 0.5 + lift * 0.05;
+        this.bodyPivot.rotation.x = -0.1 - lift * 0.14; // lean back on the drag
+        this.bodyPivot.rotation.z = Math.sin(time * 1.4) * 0.045;
+        this.leftClaw.rotation.x = -0.3 - lift * 0.78; // claw up to mouth
+        this.leftClaw.rotation.y = 0.3 + lift * 0.62; // swing in toward center
+        this.rightClaw.rotation.x = 0.12;
+        this.rightClaw.rotation.y = -0.18;
       } else if (this.state === 'cover') {
         // Low tactical crouch behind rocks or inside tropical cover plants!
         this.bodyPivot.position.y = 0.27 + (isActuallyMoving ? Math.abs(Math.sin(this.animPhase)) * 0.035 : 0);

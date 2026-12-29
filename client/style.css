@@ -75,6 +75,60 @@ body {
   transition: none;
 }
 
+/* Easter egg: cigarette-buff screen effect. Green tint everywhere, blur
+   only toward the edges (radial mask keeps the center sharp), gentle pulse. */
+.smoke-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 7;
+  opacity: 0;
+  transition: opacity 0.7s ease;
+  background:
+    radial-gradient(ellipse at center, rgba(64, 190, 96, 0.05) 42%, rgba(28, 140, 64, 0.34) 100%),
+    rgba(46, 160, 82, 0.07);
+  backdrop-filter: blur(5px) saturate(1.25) hue-rotate(18deg);
+  -webkit-backdrop-filter: blur(5px) saturate(1.25) hue-rotate(18deg);
+  -webkit-mask-image: radial-gradient(ellipse at center, transparent 46%, black 88%);
+  mask-image: radial-gradient(ellipse at center, transparent 46%, black 88%);
+}
+
+.smoke-overlay::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 140px rgba(34, 160, 78, 0.55);
+  animation: smokePulse 2.6s ease-in-out infinite;
+}
+
+@keyframes smokePulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.smoke-buff-badge {
+  background: rgba(16, 52, 30, 0.88);
+  border: 1px solid rgba(96, 230, 150, 0.65);
+  color: #a9f2c4;
+  border-radius: 999px;
+  padding: 4px 13px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 18px rgba(52, 199, 110, 0.35);
+}
+
+.interact-prompt.smoke-prompt {
+  background: rgba(244, 239, 228, 0.94);
+  color: #7a1d22;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+
+.stamina-fill.smoke-boosted {
+  background: linear-gradient(90deg, #2fbf71, #a9f2c4);
+}
+
 /* Pulsing Directional Yellow Screen-Border Seagull Warning Marker */
 .seagull-threat {
   position: fixed;
@@ -1107,6 +1161,14 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .smoke-overlay {
+    backdrop-filter: blur(2px) saturate(1.15);
+    -webkit-backdrop-filter: blur(2px) saturate(1.15);
+    transition-duration: 0.01s;
+  }
+  .smoke-overlay::after {
+    animation: none;
+  }
   .you-died-overlay.animate,
   .you-died-overlay.animate .you-died-title,
   .you-died-overlay.animate .you-died-killer,

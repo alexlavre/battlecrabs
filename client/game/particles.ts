@@ -74,6 +74,13 @@ const darkSmokeMat = new THREE.MeshBasicMaterial({ color: 0x8e8980 });
 const flashMat = new THREE.MeshBasicMaterial({ color: 0xffe46b });
 const sparkMat = new THREE.MeshBasicMaterial({ color: 0xff922e });
 const splashMat = new THREE.MeshBasicMaterial({ color: 0xdffcff });
+// Easter-egg cigarette smoke: soft translucent puffs that grow as they rise.
+const cigSmokeMat = new THREE.MeshBasicMaterial({
+  color: 0xe8ece6,
+  transparent: true,
+  opacity: 0.38,
+  depthWrite: false,
+});
 
 // Violent stylized crimson & shell materials
 const goreBrightMat = createToonMaterial(0xd91c26);
@@ -173,6 +180,31 @@ export class ParticleSystem {
         startScale: 0.65 * power,
         endScale: 0.05,
         spin: 6,
+      });
+    }
+  }
+
+  /** Cigarette smoke puffs: slow rise (negative gravity), growing scale. */
+  public spawnSmokePuff(x: number, y: number, z: number, count = 2): void {
+    for (let i = 0; i < count; i++) {
+      const mesh = this.obtainMesh(puffGeo, cigSmokeMat);
+      if (!mesh) return;
+      mesh.position.set(
+        x + (Math.random() - 0.5) * 0.16,
+        y + Math.random() * 0.12,
+        z + (Math.random() - 0.5) * 0.16
+      );
+      this.particles.push({
+        mesh,
+        vx: (Math.random() - 0.5) * 0.35,
+        vy: 0.75 + Math.random() * 0.5,
+        vz: (Math.random() - 0.5) * 0.35,
+        gravity: -0.55, // buoyant: smoke accelerates gently upward
+        life: 0,
+        maxLife: 1.3 + Math.random() * 0.9,
+        startScale: 0.32,
+        endScale: 1.7,
+        spin: 1.2,
       });
     }
   }

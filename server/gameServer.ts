@@ -3,6 +3,7 @@ import { GAME_CONSTANTS, pickCrabLine } from '../shared/constants.js';
 import { crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
   AmmoBoxWire,
+  CigarettePackWire,
   ClientMessage,
   CrabActionState,
   CrabWire,
@@ -58,6 +59,11 @@ interface PlayerEntity {
   buryStartAt: number | null;
   lootStartAt: number | null;
   lootBoxId: string | null;
+  // Easter-egg cigarette channel + buff (server-authoritative timing).
+  smokeStartAt: number | null;
+  smokePackId: string | null;
+  smokeBuffUntil: number;
+  lastInputAt: number;
   burrowUntil: number;
   burrowCooldownUntil: number;
   buryAnchorX: number;
@@ -107,6 +113,15 @@ interface AmmoBoxEntity {
   rotY: number;
 }
 
+interface CigarettePackEntity {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  availableAt: number; // consumed packs respawn after SMOKE_PACK_RESPAWN_MS
+}
+
 interface ShotgunPickupEntity {
   id: string;
   x: number;
@@ -153,6 +168,14 @@ export class GameServer {
   private ammoBoxes: AmmoBoxEntity[] = [];
   private nextAmmoBoxSpawnAt = Date.now() + 9000;
   private shotgunPickup: ShotgunPickupEntity | null = null;
+  private cigarettePacks: CigarettePackEntity[] = getWorldLayout().cigarettePacks.map((pk) => ({
+    id: pk.id,
+    x: pk.x,
+    y: pk.y,
+    z: pk.z,
+    rotY: pk.rotation,
+    availableAt: 0,
+  }));
   private nextShotgunSpawnAt = 0;
   private nextSeagullAt = Date.now() + 7000;
   private pendingEvents: GameEffectEvent[] = [];
@@ -269,6 +292,10 @@ export class GameServer {
       buryStartAt: null,
       lootStartAt: null,
       lootBoxId: null,
+      smokeStartAt: null,
+      smokePackId: null,
+      smokeBuffUntil: 0,
+      lastInputAt: 0,
       burrowUntil: 0,
       burrowCooldownUntil: 0,
       buryAnchorX: spawn.x,
@@ -327,8 +354,8 @@ export class GameServer {
       case 'input': {
         if (!player.joined || !player.alive) return;
 
-        // Strictly immobilized while holding E to bury/loot OR while burrowed underground!
-        if (player.buryStartAt !== null || player.lootStartAt !== null || now < player.burrowUntil) {
+        // Strictly immobilized while holding E to bury/loot/smoke OR burrowed!
+        if (this.isChanneling(player) || now < player.burrowUntil) {
           player.x = player.buryAnchorX;
           player.z = player.buryAnchorZ;
           player.y = getTerrainHeight(player.x, player.z);
@@ -337,6 +364,8 @@ export class GameServer {
               ? 'burrowed'
               : player.buryStartAt !== null
               ? 'bury_gun'
+              : player.smokeStartAt !== null
+              ? 'smoking'
               : 'loot_box';
           return;
         }
@@ -344,11 +373,22 @@ export class GameServer {
         const dx = msg.x - player.x;
         const dz = msg.z - player.z;
         const stepDist = Math.hypot(dx, dz);
+        // Speed validation: cap the step by elapsed time and the fastest
+        // legitimate move (dodge-roll, +25% while cigarette-buffed) plus
+        // knockback headroom. Elapsed is capped so a stalled tab cannot
+        // bank a teleport, and a small slack absorbs timing jitter.
+        const elapsedMs = player.lastInputAt > 0 ? Math.min(250, Math.max(0, now - player.lastInputAt)) : 250;
+        player.lastInputAt = now;
+        const speedCap =
+          GAME_CONSTANTS.ROLL_SPEED *
+            (this.isSmokeBuffed(player, now) ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) +
+          6; // knockback shove headroom
+        const maxStep = (speedCap * elapsedMs) / 1000 + 0.35;
         let targetX = msg.x;
         let targetZ = msg.z;
-        if (stepDist > 4.5) {
-          targetX = player.x + (dx / stepDist) * 4.5;
-          targetZ = player.z + (dz / stepDist) * 4.5;
+        if (stepDist > maxStep && stepDist > 0.001) {
+          targetX = player.x + (dx / stepDist) * maxStep;
+          targetZ = player.z + (dz / stepDist) * maxStep;
         }
 
         const resolved = resolveWorldBoundsAndCollisions(
@@ -400,7 +440,7 @@ export class GameServer {
       case 'bury_start': {
         if (!player.joined || !player.alive) return;
         if (player.weapon !== 'pistol' && player.weapon !== 'shotgun') return;
-        if (player.buryStartAt !== null || player.lootStartAt !== null) return;
+        if (this.isChanneling(player)) return;
         player.reloadStartAt = null;
         player.buryStartAt = now;
         player.buryAnchorX = player.x;
@@ -420,7 +460,7 @@ export class GameServer {
 
       case 'loot_start': {
         if (!player.joined || !player.alive) return;
-        if (player.buryStartAt !== null || player.lootStartAt !== null || now < player.burrowUntil) return;
+        if (this.isChanneling(player) || now < player.burrowUntil) return;
         const box = this.ammoBoxes.find((b) => b.id === msg.boxId);
         if (!box) return;
         if (Math.hypot(player.x - box.x, player.z - box.z) > GAME_CONSTANTS.AMMO_BOX_INTERACT_RANGE + 0.6) {
@@ -445,8 +485,33 @@ export class GameServer {
         break;
       }
 
+      case 'smoke_start': {
+        // Easter egg: hold E by a shipwreck cigarette pack for 3s.
+        if (!player.joined || !player.alive) return;
+        if (this.isChanneling(player) || now < player.burrowUntil) return;
+        const pack = this.cigarettePacks.find((pk) => pk.id === msg.packId);
+        if (!pack || now < pack.availableAt) return;
+        if (Math.hypot(player.x - pack.x, player.z - pack.z) > GAME_CONSTANTS.SMOKE_INTERACT_RANGE + 0.6) {
+          return;
+        }
+        player.reloadStartAt = null;
+        player.smokeStartAt = now;
+        player.smokePackId = pack.id;
+        player.buryAnchorX = player.x;
+        player.buryAnchorZ = player.z;
+        player.rotY = Math.atan2(pack.x - player.x, pack.z - player.z);
+        player.state = 'smoking';
+        player.emoteType = null;
+        break;
+      }
+
+      case 'smoke_cancel': {
+        this.cancelSmokeChannel(player);
+        break;
+      }
+
       case 'pickup_shotgun': {
-        if (!player.joined || !player.alive || !this.shotgunPickup || now < player.burrowUntil) return;
+        if (!player.joined || !player.alive || !this.shotgunPickup || this.isChanneling(player) || now < player.burrowUntil) return;
         const sg = this.shotgunPickup;
         if (Math.hypot(player.x - sg.x, player.z - sg.z) > GAME_CONSTANTS.SHOTGUN_PICKUP_RANGE + 0.6) {
           return;
@@ -466,7 +531,7 @@ export class GameServer {
 
       case 'reload': {
         if (!player.joined || !player.alive) return;
-        if (player.buryStartAt !== null || player.lootStartAt !== null || now < player.burrowUntil) return;
+        if (this.isChanneling(player) || now < player.burrowUntil) return;
         if (player.reloadStartAt !== null) return;
         if (player.ammo >= player.maxAmmo || player.clips <= 0) return;
 
@@ -478,7 +543,7 @@ export class GameServer {
 
       case 'burrow': {
         if (!player.joined || !player.alive) return;
-        if (player.buryStartAt !== null || player.lootStartAt !== null) return;
+        if (this.isChanneling(player)) return;
         if (now < player.burrowUntil || now < player.burrowCooldownUntil) return;
         if (getTerrainHeight(player.x, player.z) < -0.15) return; // Can't burrow in deep surf
 
@@ -496,7 +561,7 @@ export class GameServer {
 
       case 'emote': {
         if (!player.joined || !player.alive) return;
-        if (player.buryStartAt !== null || player.lootStartAt !== null || now < player.burrowUntil) return;
+        if (this.isChanneling(player) || now < player.burrowUntil) return;
         if (msg.emote === 'talk') {
           player.chatText = pickCrabLine();
           player.chatUntil = now + GAME_CONSTANTS.CHAT_BUBBLE_DURATION_MS;
@@ -509,6 +574,24 @@ export class GameServer {
         }
         break;
       }
+    }
+  }
+
+  /** Any hold-E channel (bury / loot / smoke) immobilizes and blocks actions. */
+  private isChanneling(player: PlayerEntity): boolean {
+    return player.buryStartAt !== null || player.lootStartAt !== null || player.smokeStartAt !== null;
+  }
+
+  private isSmokeBuffed(player: PlayerEntity, now: number): boolean {
+    return player.alive && now < player.smokeBuffUntil;
+  }
+
+  /** Getting hurt (or dying) interrupts the smoke channel; the pack is kept. */
+  private cancelSmokeChannel(player: PlayerEntity): void {
+    if (player.smokeStartAt !== null) {
+      player.smokeStartAt = null;
+      player.smokePackId = null;
+      if (player.alive && player.state === 'smoking') player.state = 'idle';
     }
   }
 
@@ -534,6 +617,10 @@ export class GameServer {
     player.buryStartAt = null;
     player.lootStartAt = null;
     player.lootBoxId = null;
+    player.smokeStartAt = null;
+    player.smokePackId = null;
+    player.smokeBuffUntil = 0;
+    player.lastInputAt = 0;
     player.burrowUntil = 0;
     player.burrowCooldownUntil = 0;
     player.emptyPistolHideAt = 0;
@@ -547,7 +634,7 @@ export class GameServer {
     msg: Extract<ClientMessage, { type: 'shoot' }>,
     now: number
   ): void {
-    if (shooter.buryStartAt !== null || shooter.lootStartAt !== null || now < shooter.burrowUntil) return;
+    if (this.isChanneling(shooter) || now < shooter.burrowUntil) return;
 
     const len = Math.hypot(msg.dirX, msg.dirY, msg.dirZ);
     if (len < 0.001) return;
@@ -665,7 +752,11 @@ export class GameServer {
       let spreadA = 0;
       if (i > 0) {
         spreadA = ((i - 1) / (GAME_CONSTANTS.SHOTGUN_PELLETS - 1)) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
-        spreadR = GAME_CONSTANTS.SHOTGUN_SPREAD * (0.42 + Math.random() * 0.58);
+        // Cigarette "focus": tighter pellet cone while buffed.
+        const spreadBase =
+          GAME_CONSTANTS.SHOTGUN_SPREAD *
+          (this.isSmokeBuffed(shooter, now) ? GAME_CONSTANTS.SMOKE_FOCUS_SPREAD_MULTIPLIER : 1);
+        spreadR = spreadBase * (0.42 + Math.random() * 0.58);
       }
       const offR = Math.cos(spreadA) * spreadR;
       const offU = Math.sin(spreadA) * spreadR;
@@ -939,7 +1030,7 @@ export class GameServer {
   }
 
   private handleKnife(attacker: PlayerEntity, rawDx: number, rawDz: number, now: number): void {
-    if (attacker.buryStartAt !== null || attacker.lootStartAt !== null || now < attacker.burrowUntil) return;
+    if (this.isChanneling(attacker) || now < attacker.burrowUntil) return;
     if (now - attacker.lastKnifeAt < GAME_CONSTANTS.KNIFE_COOLDOWN_MS) return;
 
     const len = Math.hypot(rawDx, rawDz);
@@ -1099,6 +1190,7 @@ export class GameServer {
     headshot?: boolean
   ): void {
     if (!victim.alive) return;
+    this.cancelSmokeChannel(victim); // getting shot interrupts smoking
     victim.hp = Math.max(0, victim.hp - damage);
     victim.lastDamagedAt = now;
 
@@ -1127,6 +1219,9 @@ export class GameServer {
       victim.buryStartAt = null;
       victim.lootStartAt = null;
       victim.lootBoxId = null;
+      victim.smokeStartAt = null;
+      victim.smokePackId = null;
+      victim.smokeBuffUntil = 0;
       victim.reloadStartAt = null;
       victim.respawnAt = now + GAME_CONSTANTS.RESPAWN_DELAY_MS;
 
@@ -1421,7 +1516,16 @@ export class GameServer {
         cover !== 'none' ? GAME_CONSTANTS.REGEN_COVER_DELAY_MS : GAME_CONSTANTS.REGEN_DELAY_MS;
       const regenRate =
         cover !== 'none' ? GAME_CONSTANTS.REGEN_COVER_HP_PER_SEC : GAME_CONSTANTS.REGEN_HP_PER_SEC;
-      if (player.hp < player.maxHp && now - player.lastDamagedAt >= regenDelay) {
+      const smokeBuffed = this.isSmokeBuffed(player, now);
+      if (smokeBuffed) {
+        // Joke cost: -1 HP/s while buffed, floored at 1 HP so it never
+        // kills. Regen is paused during the buff so the drain is real;
+        // lastDamagedAt is untouched, so regen resumes normally after.
+        player.hp = Math.max(
+          GAME_CONSTANTS.SMOKE_HP_FLOOR,
+          player.hp - GAME_CONSTANTS.SMOKE_HP_DRAIN_PER_SEC * dt
+        );
+      } else if (player.hp < player.maxHp && now - player.lastDamagedAt >= regenDelay) {
         player.hp = Math.min(player.maxHp, player.hp + regenRate * dt);
       }
 
@@ -1476,6 +1580,29 @@ export class GameServer {
         }
       }
 
+      // Easter egg: 3-second smoke channel completion -> 15s buff. The pack
+      // is consumed (respawns in 60s); if another crab finished the same
+      // pack first, this channel fizzles. Re-smoking refreshes, never stacks.
+      if (player.smokeStartAt !== null && player.smokePackId !== null) {
+        const pack = this.cigarettePacks.find((pk) => pk.id === player.smokePackId);
+        if (!pack || now < pack.availableAt) {
+          this.cancelSmokeChannel(player);
+        } else if (now - player.smokeStartAt >= GAME_CONSTANTS.SMOKE_CHANNEL_MS) {
+          pack.availableAt = now + GAME_CONSTANTS.SMOKE_PACK_RESPAWN_MS;
+          player.smokeStartAt = null;
+          player.smokePackId = null;
+          player.state = 'idle';
+          player.smokeBuffUntil = now + GAME_CONSTANTS.SMOKE_BUFF_MS;
+          this.pendingEvents.push({
+            type: 'smoke_complete',
+            crabId: player.id,
+            x: round2(player.x),
+            y: round2(player.y),
+            z: round2(player.z),
+          });
+        }
+      }
+
       // Pop player crab cleanly back out of the sand once burrow finishes!
       if (player.state === 'burrowed' && now >= player.burrowUntil) {
         player.state = 'idle';
@@ -1513,6 +1640,7 @@ export class GameServer {
         round2(player.rotY), round2(player.scale), Math.round(player.hp),
         crabStateIndex(player.state), weaponStateIndex(player.weapon),
         round2(buryProgress),
+        this.isSmokeBuffed(player, now) ? 1 : 0, // flags bit 0: cigarette buff
       ];
       if (player.chatText) wire.push(player.chatText);
       crabs.push(wire);
@@ -1525,6 +1653,11 @@ export class GameServer {
 
     const ammoBoxes: AmmoBoxWire[] = this.ammoBoxes.map((b) => [
       b.id, round2(b.x), round2(b.y), round2(b.z), round2(b.rotY),
+    ]);
+
+    const cigarettePacks: CigarettePackWire[] = this.cigarettePacks.map((pk) => [
+      pk.id, round2(pk.x), round2(pk.y), round2(pk.z), round2(pk.rotY),
+      now >= pk.availableAt ? 1 : 0,
     ]);
 
     const shotgunPickup: ShotgunPickupSnapshot | null = this.shotgunPickup
@@ -1556,6 +1689,7 @@ export class GameServer {
     const snapshotHead =
       `{"type":"snapshot","serverTime":${now},"crabs":${JSON.stringify(crabs)}` +
       `,"seagulls":${JSON.stringify(seagulls)},"ammoBoxes":${JSON.stringify(ammoBoxes)}` +
+      `,"cigarettePacks":${JSON.stringify(cigarettePacks)}` +
       `,"shotgunPickup":${JSON.stringify(shotgunPickup)},"onlinePlayers":${onlinePlayers},"self":`;
     const snapshotTailWithLeaderboard = `,"leaderboard":${leaderboardJson}}`;
     const snapshotTail = '}';
@@ -1592,6 +1726,11 @@ export class GameServer {
               player.lootStartAt !== null
                 ? Math.min(1, (now - player.lootStartAt) / GAME_CONSTANTS.AMMO_BOX_LOOT_MS)
                 : 0,
+            smokeProgress:
+              player.smokeStartAt !== null
+                ? Math.min(1, (now - player.smokeStartAt) / GAME_CONSTANTS.SMOKE_CHANNEL_MS)
+                : 0,
+            smokeBuffRemainingMs: Math.max(0, player.smokeBuffUntil - now),
             burrowRemainingMs: Math.max(0, player.burrowUntil - now),
             burrowCooldownMs: Math.max(0, player.burrowCooldownUntil - now),
             rollCooldownMs: 0,

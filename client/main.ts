@@ -23,6 +23,8 @@ const crosshair = document.getElementById('crosshair')!;
 const hitmarker = document.getElementById('hitmarker')!;
 const bloodOverlay = document.getElementById('blood-overlay')!;
 const damageFlash = document.getElementById('damage-flash')!;
+const smokeOverlay = document.getElementById('smoke-overlay')!;
+const smokeBuffBadge = document.getElementById('smoke-buff-badge')!;
 const seagullThreat = document.getElementById('seagull-threat')!;
 const seagullEdgeMarker = document.getElementById('seagull-edge-marker')!;
 const seagullPrompt = document.getElementById('seagull-prompt')!;
@@ -261,16 +263,30 @@ function renderHud(data: HudUpdateData): void {
     selfHpFill.style.width = `${Math.round(hpRatio * 100)}%`;
   }
 
+  // Easter-egg cigarette buff: green-tint edge-blur overlay + timer badge.
+  const smokeBuffMs = self.alive ? self.smokeBuffRemainingMs : 0;
+  const smokeBuffed = smokeBuffMs > 0;
+  smokeOverlay.style.opacity = smokeBuffed
+    ? `${Math.min(1, smokeBuffMs / 800).toFixed(2)}`
+    : '0';
+  smokeBuffBadge.classList.toggle('hidden', !smokeBuffed);
+  if (smokeBuffed) {
+    smokeBuffBadge.textContent = `🚬 ${(smokeBuffMs / 1000).toFixed(1)}s · UNLIMITED STAMINA · +25% SPEED · FOCUS`;
+  }
+
   // Sprint Stamina Bar (shows when sprinting or recharging; glows fast near seaweed or starfish!)
-  const showStamina = self.alive && (data.isSprinting || data.staminaRatio < 0.995);
+  const showStamina = self.alive && (smokeBuffed || data.isSprinting || data.staminaRatio < 0.995);
   staminaWrap.classList.toggle('hidden', !showStamina);
   if (showStamina) {
     staminaFill.style.width = `${Math.round(data.staminaRatio * 100)}%`;
     const eatingBoost = !data.isSprinting && data.eatingFood !== null;
     staminaFill.className = `stamina-fill ${
-      eatingBoost ? 'boosted' : data.staminaRatio < 0.25 ? 'low' : ''
+      smokeBuffed ? 'smoke-boosted' : eatingBoost ? 'boosted' : data.staminaRatio < 0.25 ? 'low' : ''
     }`;
-    if (eatingBoost) {
+    if (smokeBuffed) {
+      staminaLabel.classList.remove('hidden');
+      staminaLabel.textContent = '🚬 UNLIMITED STAMINA';
+    } else if (eatingBoost) {
       staminaLabel.classList.remove('hidden');
       staminaLabel.textContent =
         data.eatingFood === 'seaweed'
@@ -300,9 +316,10 @@ function renderHud(data: HudUpdateData): void {
   // Hold-E 3-Second Bury OR Ammo Box Loot OR Underground Burrow OR Reloading bar
   const burying = self.alive && self.buryProgress > 0;
   const looting = self.alive && self.lootProgress > 0;
+  const smoking = self.alive && self.smokeProgress > 0;
   const burrowed = self.alive && self.burrowRemainingMs > 0;
   const reloading = self.alive && self.reloadProgress > 0;
-  const showProgress = burying || looting || burrowed || reloading;
+  const showProgress = burying || looting || smoking || burrowed || reloading;
   buryOverlay.classList.toggle('hidden', !showProgress);
   if (showProgress) {
     if (burrowed) {
@@ -318,16 +335,20 @@ function renderHud(data: HudUpdateData): void {
       buryTimer.textContent = `${leftSec.toFixed(1)}s`;
       burySub.textContent = `${self.clips} clips in reserve`;
     } else {
-      const prog = burying ? self.buryProgress : self.lootProgress;
+      const prog = burying ? self.buryProgress : smoking ? self.smokeProgress : self.lootProgress;
       buryTitle.textContent = burying
         ? self.weapon === 'shotgun'
           ? 'HIDING SHOTGUN'
           : 'HIDING PISTOL'
+        : smoking
+        ? '🚬 SMOKING'
         : 'OPENING TREASURE BOX';
       buryBarFill.style.width = `${Math.round(prog * 100)}%`;
       const leftSec = Math.max(0, 3.0 * (1 - prog));
       buryTimer.textContent = `${leftSec.toFixed(1)}s`;
-      burySub.textContent = 'Keep holding [E] · Locked in place';
+      burySub.textContent = smoking
+        ? 'Keep holding [E] · Getting shot interrupts'
+        : 'Keep holding [E] · Locked in place';
     }
   }
 
@@ -335,6 +356,9 @@ function renderHud(data: HudUpdateData): void {
   if (self.alive && !showProgress && data.nearShotgun) {
     interactPrompt.className = 'interact-prompt shotgun-prompt';
     interactPrompt.innerHTML = 'SHOTGUN · Press <b>[E]</b> to grab (Close-Range 1-Hit KO)';
+  } else if (self.alive && !showProgress && data.nearCigPack) {
+    interactPrompt.className = 'interact-prompt smoke-prompt';
+    interactPrompt.innerHTML = '🚬 Hold <b>[E]</b> to smoke';
   } else if (self.alive && !showProgress && data.nearAmmoBox) {
     interactPrompt.className = 'interact-prompt';
     interactPrompt.innerHTML = 'TREASURE BOX · Hold <b>[E]</b> (3s) for +2 clips';
