@@ -48,7 +48,6 @@ const exposedWarning = document.getElementById('exposed-warning')!;
 
 const roundTimer = document.getElementById('round-timer')!;
 const mutatorPill = document.getElementById('mutator-pill')!;
-const wantedStarsEl = document.getElementById('wanted-stars')!;
 const karmaPopup = document.getElementById('karma-popup')!;
 const cookBadge = document.getElementById('cook-badge')!;
 const smokeCountEl = document.getElementById('smoke-count')!;
@@ -323,7 +322,7 @@ function renderHud(data: HudUpdateData): void {
   hudCounts.textContent = `${data.onlinePlayers}P · ${data.npcCount} Crabs`;
   crosshair.classList.toggle('aiming', data.isAiming);
 
-  // Round timer + mutator + wanted stars
+  // Round timer + mutator
   if (data.round) {
     const secs = Math.max(0, Math.ceil(data.round.endsInMs / 1000));
     const mm = Math.floor(secs / 60);
@@ -380,10 +379,6 @@ function renderHud(data: HudUpdateData): void {
   }
   lastSeenScore = self.score;
 
-  wantedStarsEl.classList.toggle('hidden', self.wantedStars <= 0);
-  if (self.wantedStars > 0) {
-    wantedStarsEl.textContent = '★'.repeat(self.wantedStars) + '☆'.repeat(5 - self.wantedStars) + ' WANTED';
-  }
   // Karma is hidden: no counter, no pill. Animal kills flash the
   // "-1 karma" popup; becoming THE DEVIL is its own banner + visuals.
   const cooking = self.alive && data.coconutAiming;

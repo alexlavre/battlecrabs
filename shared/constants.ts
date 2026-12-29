@@ -194,15 +194,16 @@ export const GAME_CONSTANTS = {
   STREAK_WINDOW_MS: 12000, // chain window; PAUSED while dead (8s respawn) and restored on respawn
   STREAK_BONUS_CAP: 5,
 
-  // Wanted level: witnessed player kills add stars (cap 5). Heat decays
-  // 1 star / 20s, or 1 star / 8s while the gun is hidden.
-  WANTED_MAX_STARS: 5,
-  WANTED_WITNESS_PLAYER_RADIUS: 30,
-  WANTED_WITNESS_NPC_RADIUS: 18,
-  WANTED_WITNESS_NPC_COUNT: 3,
-  WANTED_DECAY_MS_PER_STAR: 20000,
-  WANTED_DECAY_HIDDEN_MS_PER_STAR: 8000,
-  WANTED_NAMEPLATE_THROUGH_WALLS_STARS: 3,
+  // Solo rival bots: when exactly one human is online, two player-like
+  // rival crabs hunt them. Fair by design: reaction delay, aim error,
+  // slower trigger than a human, same weapons/damage.
+  BOT_COUNT: 2,
+  BOT_REACTION_MS: 650, // delay after spotting the human before first shot
+  BOT_SHOT_INTERVAL_MIN_MS: 950,
+  BOT_SHOT_INTERVAL_MAX_MS: 1650,
+  BOT_AIM_ERROR_RAD: 0.045, // gaussian-ish aim wobble per shot
+  BOT_ENGAGE_RANGE: 30,
+  BOT_PREFERRED_RANGE: 13,
 
   // Golden crab event. Env override for tests: GOLDEN_INTERVAL_MS.
   GOLDEN_INTERVAL_MIN_MS: 180000,
@@ -243,7 +244,6 @@ export const GAME_CONSTANTS = {
   KARMA_DEVIL_THRESHOLD: 2,
   DEVIL_BOUNTY_POINTS: 10, // bonus on top of the normal player-kill points
   DEVIL_FLEE_RADIUS: 16, // NPCs panic-flee a devil inside this radius
-  DEVIL_WANTED_FLOOR: 3, // transforming raises wanted heat to at least this
 
   // Parrot NPCs: perch on palms/rocks/shipwreck mast, fly between
   // perches, and mob any player they SEE with a gun exposed (pistol or
@@ -344,13 +344,6 @@ export const TAUNTS = [
   'Too slow, sideways!',
   'King of the beach!',
   'Come get some!',
-] as const;
-
-export const WANTED_SCREAMS = [
-  "HE'S GOT A GUN!!",
-  'THAT ONE! THE MURDERER!',
-  'RUN! IT KILLS!',
-  'SEAGULLS, GET HIM!',
 ] as const;
 
 /**

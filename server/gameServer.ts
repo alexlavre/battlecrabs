@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, WANTED_SCREAMS, coconutDamage, coconutLandedFuseMs, pickCrabLine, throwOriginVelocity } from '../shared/constants.js';
+import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, coconutDamage, coconutLandedFuseMs, pickCrabLine, throwOriginVelocity } from '../shared/constants.js';
 import type { MutatorId } from '../shared/constants.js';
 import { ANIMAL_NAMES, crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
@@ -34,6 +34,19 @@ import {
 import { NpcManager } from './npcManager.js';
 import { ParrotManager } from './parrotManager.js';
 import { ANIMAL_DEFS, WildlifeManager } from './wildlifeManager.js';
+
+interface BotBrain {
+  mode: 'blend' | 'stalk' | 'combat' | 'retreat';
+  modeUntil: number;
+  waypointX: number;
+  waypointZ: number;
+  strafeDir: 1 | -1;
+  nextStrafeFlipAt: number;
+  spottedAt: number; // when the human first entered engage range/LOS
+  nextShotAt: number;
+  nextRollAt: number;
+  lastKills: number;
+}
 
 interface PlayerEntity {
   id: string;
@@ -102,8 +115,8 @@ interface PlayerEntity {
   rollStartedAt: number; // server-observed dodge-roll start (seagull timing)
   lastAcceptedRollAt: number; // anti-spam: accepted roll starts are cooldown-spaced
   headshotStreak: number;
-  wantedHeat: number; // float stars; decays over time
-  lastWantedScreamAt: number;
+  isBot: boolean; // solo rival bot (server-driven fake player)
+  bot: BotBrain | null;
   karma: number; // animal kills (parrots/seagulls) this life; 2 = THE DEVIL
   isDevil: boolean;
   waterSince: number | null; // kraken easter egg: continuous time in water
@@ -379,7 +392,7 @@ export class GameServer {
       lastShotAt: 0, emoteType: null, buryStartAt: null, lootStartAt: null,
       smokeStartAt: null, burrowUntil: 0, smokeBuffUntil: 0,
       score: 0, scoreReachedAt: 0, playerKills: 0, npcKills: 0,
-      streak: 0, streakExpiresAt: 0, headshotStreak: 0, wantedHeat: 0,
+      streak: 0, streakExpiresAt: 0, headshotStreak: 0, isBot: false, bot: null,
       karma: 0, isDevil: false,
       emptyPistolHideAt: 0,
     } as unknown as PlayerEntity;
@@ -552,8 +565,8 @@ export class GameServer {
       rollStartedAt: 0,
       lastAcceptedRollAt: 0,
       headshotStreak: 0,
-      wantedHeat: 0,
-      lastWantedScreamAt: 0,
+      isBot: false,
+      bot: null,
       karma: 0,
       isDevil: false,
       waterSince: null,
@@ -1004,7 +1017,7 @@ export class GameServer {
   }
 
 
-  // ---- Arcade: scoring, streaks, wanted --------------------------------
+  // ---- Arcade: scoring + streaks --------------------------------------
 
   /** Final minute of a playing round (crescendo window). */
   private isFinalMinute(now: number): boolean {
@@ -1024,7 +1037,7 @@ export class GameServer {
 
   /**
    * Central kill awarding: points (mutator-aware), killstreak chain +
-   * announcement, and wanted stars for witnessed player kills.
+   * announcement.
    * Any kill chains the streak; bonus points only on player kills.
    */
   private awardKill(
@@ -1062,9 +1075,6 @@ export class GameServer {
         streak: killer.streak, headshot,
       });
     }
-    if (victimIsPlayer && this.wasWitnessed(killer, victimX, victimZ)) {
-      killer.wantedHeat = Math.min(GAME_CONSTANTS.WANTED_MAX_STARS, killer.wantedHeat + 1);
-    }
     // NOTE: no karma here. Crab kills (NPC, golden, player) never stain
     // the soul; karma comes only from killing ANIMALS (parrots and
     // seagulls) — see killAnimal / applyAnimalKarma.
@@ -1088,7 +1098,6 @@ export class GameServer {
     });
     if (!killer.isDevil && killer.karma >= GAME_CONSTANTS.KARMA_DEVIL_THRESHOLD) {
       killer.isDevil = true;
-      killer.wantedHeat = Math.max(killer.wantedHeat, GAME_CONSTANTS.DEVIL_WANTED_FLOOR);
       this.pendingEvents.push({
         type: 'devil_transform',
         crabId: killer.id,
@@ -1174,29 +1183,6 @@ export class GameServer {
     });
     this.applyAnimalKarma(killer, pos.x, pos.y, pos.z);
     return true;
-  }
-
-  /** A kill is witnessed if another player sees it or a crowd of NPCs does. */
-  private wasWitnessed(killer: PlayerEntity, victimX: number, victimZ: number): boolean {
-    for (const other of this.playersById.values()) {
-      if (!other.joined || !other.alive || other.id === killer.id) continue;
-      const d = Math.hypot(other.x - victimX, other.z - victimZ);
-      if (d <= GAME_CONSTANTS.WANTED_WITNESS_PLAYER_RADIUS &&
-          !this.segmentBlockedBySmoke(other.x, other.z, victimX, victimZ)) {
-        return true;
-      }
-    }
-    let npcWitnesses = 0;
-    for (const npc of this.npcManager.npcs.values()) {
-      if (npc.state === 'dead' || npc.golden) continue;
-      const dx = npc.x - victimX;
-      const dz = npc.z - victimZ;
-      if (dx * dx + dz * dz <= GAME_CONSTANTS.WANTED_WITNESS_NPC_RADIUS ** 2) {
-        npcWitnesses++;
-        if (npcWitnesses >= GAME_CONSTANTS.WANTED_WITNESS_NPC_COUNT) return true;
-      }
-    }
-    return false;
   }
 
   private segmentBlockedBySmoke(x1: number, z1: number, x2: number, z2: number): boolean {
@@ -2430,7 +2416,6 @@ export class GameServer {
 
   private spawnPredatorSeagull(now: number): void {
     const alivePlayers = Array.from(this.playersById.values()).filter((p) => p.joined && p.alive);
-    const wantedPlayers = alivePlayers.filter((pl) => pl.wantedHeat >= 1);
     const devilPlayers = alivePlayers.filter((pl) => pl.isDevil);
     const playerChance = Math.min(
       GAME_CONSTANTS.SEAGULL_PLAYER_CHANCE_MAX,
@@ -2449,13 +2434,9 @@ export class GameServer {
     let targetIsPlayer = false;
 
     if (attackPlayer) {
-      // Seagulls prefer the devil, then wanted crabs: island justice.
+      // Seagulls prefer the devil: island justice.
       const pool =
-        devilPlayers.length > 0 && Math.random() < 0.75
-          ? devilPlayers
-          : wantedPlayers.length > 0 && Math.random() < 0.75
-            ? wantedPlayers
-            : alivePlayers;
+        devilPlayers.length > 0 && Math.random() < 0.75 ? devilPlayers : alivePlayers;
       const p = pool[Math.floor(Math.random() * pool.length)];
       targetId = p.id;
       targetX = p.x;
@@ -2577,7 +2558,6 @@ export class GameServer {
       player.headshotStreak = 0;
       player.streakExpiresAt = 0;
       player.streakPausedRemainingMs = 0;
-      player.wantedHeat = 0;
       this.spawnPlayer(player); // resets smoke bombs to 0 with everything else
     }
     const king = this.kingId ? this.playersById.get(this.kingId) : undefined;
@@ -2750,6 +2730,8 @@ export class GameServer {
       (x1, z1, x2, z2) => this.segmentBlockedBySmoke(x1, z1, x2, z2),
       this.pendingEvents
     );
+    this.ensureRivalBots(now);
+    this.updateRivalBots(dt, now);
     this.updateRounds(now);
     this.updateGolden(now);
     this.updateCoconutCooking(now);
@@ -2837,30 +2819,6 @@ export class GameServer {
         );
       } else if (player.hp < player.maxHp && now - player.lastDamagedAt >= regenDelay) {
         player.hp = Math.min(player.maxHp, player.hp + regenRate * dt);
-      }
-
-      // Wanted heat decays; hiding the gun cools you down faster.
-      if (player.wantedHeat > 0) {
-        const decayMs =
-          player.weapon === 'hidden' || player.weapon === 'knife'
-            ? GAME_CONSTANTS.WANTED_DECAY_HIDDEN_MS_PER_STAR
-            : GAME_CONSTANTS.WANTED_DECAY_MS_PER_STAR;
-        player.wantedHeat = Math.max(0, player.wantedHeat - dt / (decayMs / 1000));
-        // Nearby NPCs point and scream at a wanted crab.
-        if (player.wantedHeat >= 2 && now - player.lastWantedScreamAt > 2600) {
-          player.lastWantedScreamAt = now;
-          for (const npc of this.npcManager.npcs.values()) {
-            if (npc.state === 'dead' || npc.golden) continue;
-            const dx = npc.x - player.x;
-            const dz = npc.z - player.z;
-            if (dx * dx + dz * dz < 15 * 15 && Math.random() < 0.5) {
-              npc.chatText = WANTED_SCREAMS[Math.floor(Math.random() * WANTED_SCREAMS.length)];
-              npc.chatUntil = now + 2000;
-              npc.rotY = Math.atan2(player.x - npc.x, player.z - npc.z);
-              break;
-            }
-          }
-        }
       }
 
       if (player.buryStartAt !== null) {
@@ -2977,7 +2935,6 @@ export class GameServer {
         round2(buryProgress),
         (this.isSmokeBuffed(player, now) ? 1 : 0) |
           (player.id === this.kingId ? 2 : 0) |
-          (Math.min(5, Math.ceil(player.wantedHeat)) << 3) |
           (player.shellIdx << 6) |
           (player.hatIdx << 9) |
           (player.isDevil ? 4096 : 0) |
@@ -3119,7 +3076,6 @@ export class GameServer {
             npcKills: player.npcKills,
             smokeBombs: player.smokeBombs,
             coconuts: player.coconuts,
-            wantedStars: Math.min(5, Math.ceil(player.wantedHeat)),
             streak: now < player.streakExpiresAt || player.streakPausedRemainingMs > 0 ? player.streak : 0,
             isKing: player.id === this.kingId,
             isDevil: player.isDevil,
@@ -3152,12 +3108,336 @@ export class GameServer {
     }
   }
 
-  private getJoinedPlayerCount(): number {
-    let count = 0;
-    for (const p of this.playersById.values()) {
-      if (p.joined) count++;
+  // ---- Solo rival bots ---------------------------------------------------
+  // Exactly one human online -> two rival crabs behave like real players:
+  // they blend among NPCs, stalk, gunfight/knife-fight the human, bury
+  // the gun afterwards, roll, burrow from seagulls, respawn and score.
+  // A second human joining makes them retreat; back to solo, they return.
+  // They are real PlayerEntities (fake socket), so combat, parrots,
+  // seagulls, karma, rounds and the leaderboard all treat them as players.
+
+  private getHumanCount(): number {
+    let n = 0;
+    for (const p of this.playersById.values()) if (p.joined && !p.isBot) n++;
+    return n;
+  }
+
+  private ensureRivalBots(now: number): void {
+    const humans = this.getHumanCount();
+    const bots = Array.from(this.playersById.values()).filter((p) => p.isBot);
+    if (humans === 1 && bots.length < GAME_CONSTANTS.BOT_COUNT) {
+      const defs = [
+        { name: 'Clawdia', shellIdx: 3, hatIdx: 3 },
+        { name: 'Sir Pinchalot', shellIdx: 5, hatIdx: 5 },
+      ];
+      for (let i = bots.length; i < GAME_CONSTANTS.BOT_COUNT; i++) {
+        const bot = this.createRivalBot(defs[i % defs.length], now);
+        this.playersById.set(bot.id, bot);
+      }
+      this.pendingEvents.push({ type: 'rivals', arrived: true });
+    } else if (humans !== 1 && bots.length > 0) {
+      for (const bot of bots) {
+        this.playersById.delete(bot.id);
+        if (this.kingId === bot.id) this.kingId = null;
+      }
+      if (humans > 1) this.pendingEvents.push({ type: 'rivals', arrived: false });
     }
-    return count;
+  }
+
+  private createRivalBot(
+    def: { name: string; shellIdx: number; hatIdx: number },
+    now: number
+  ): PlayerEntity {
+    const spawn = findSafeBeachSpawn();
+    const bot = {
+      id: randomCrabId(),
+      ws: { readyState: 0, send: () => undefined, on: () => undefined },
+      name: def.name,
+      joined: true,
+      alive: false,
+      hp: GAME_CONSTANTS.CRAB_MAX_HP,
+      maxHp: GAME_CONSTANTS.CRAB_MAX_HP,
+      lastDamagedAt: 0,
+      respawnAt: 0,
+      x: spawn.x, y: spawn.y, z: spawn.z,
+      rotY: 0,
+      scale: randomScale(),
+      state: 'idle',
+      weapon: 'hidden',
+      ammo: GAME_CONSTANTS.PISTOL_MAG_SIZE,
+      maxAmmo: GAME_CONSTANTS.PISTOL_MAG_SIZE,
+      clips: GAME_CONSTANTS.PISTOL_INITIAL_CLIPS,
+      reloadStartAt: null,
+      shotgunAmmo: 0,
+      lastShotAt: 0,
+      lastKnifeAt: 0,
+      knifeVisibleUntil: 0,
+      emptyPistolHideAt: 0,
+      buryStartAt: null,
+      lootStartAt: null,
+      lootBoxId: null,
+      smokeStartAt: null,
+      smokePackId: null,
+      smokeBuffUntil: 0,
+      lastInputAt: 0,
+      burrowUntil: 0,
+      burrowCooldownUntil: 0,
+      buryAnchorX: spawn.x,
+      buryAnchorZ: spawn.z,
+      emoteUntil: 0,
+      emoteType: null,
+      chatUntil: 0,
+      playerKills: 0,
+      npcKills: 0,
+      score: 0,
+      scoreReachedAt: now,
+      shellIdx: def.shellIdx % SHELL_COLORS.length,
+      hatIdx: def.hatIdx % HATS.length,
+      smokeBombs: 0,
+      coconuts: 0,
+      coconutCookStartedAt: null,
+      lastThrowAt: 0,
+      lastTauntAt: 0,
+      streak: 0,
+      streakExpiresAt: 0,
+      streakPausedRemainingMs: 0,
+      rollStartedAt: 0,
+      lastAcceptedRollAt: 0,
+      headshotStreak: 0,
+      isBot: true,
+      bot: {
+        mode: 'blend',
+        modeUntil: now + 4000 + Math.random() * 5000,
+        waypointX: spawn.x,
+        waypointZ: spawn.z,
+        strafeDir: Math.random() < 0.5 ? 1 : -1,
+        nextStrafeFlipAt: now + 1500,
+        spottedAt: 0,
+        nextShotAt: 0,
+        nextRollAt: 0,
+        lastKills: 0,
+      } as BotBrain,
+      karma: 0,
+      isDevil: false,
+      waterSince: null,
+      krakenThresholdMs: GAME_CONSTANTS.KRAKEN_WATER_MAX_MS,
+      krakenCooldownUntil: 0,
+      lastKrakenBubbleAt: 0,
+      prevX: spawn.x,
+      prevZ: spawn.z,
+      moveSpeed: 0,
+      speedSamples: [],
+      sentLeaderboardVersion: -1,
+      sentRosterVersion: -1,
+    } as unknown as PlayerEntity;
+    this.spawnPlayer(bot);
+    return bot;
+  }
+
+  private updateRivalBots(dt: number, now: number): void {
+    const human = Array.from(this.playersById.values()).find((p) => p.joined && !p.isBot);
+    for (const bot of this.playersById.values()) {
+      if (!bot.isBot || !bot.bot || !bot.alive) continue;
+      const brain = bot.bot;
+      if (this.isHoldEChanneling(bot) || now < bot.burrowUntil) continue;
+      if (this.roundPhase !== 'playing') continue;
+
+      // Seagull diving at the bot: burrow at the last moment, like a human.
+      const gull = this.seagulls.find(
+        (g) => g.targetId === bot.id && g.phase === 'dive' && now - g.phaseStartedAt > 2100
+      );
+      if (gull && now >= bot.burrowCooldownUntil && getTerrainHeight(bot.x, bot.z) >= -0.15) {
+        bot.burrowUntil = now + GAME_CONSTANTS.BURROW_DURATION_MS;
+        bot.burrowCooldownUntil =
+          now + GAME_CONSTANTS.BURROW_DURATION_MS + GAME_CONSTANTS.BURROW_COOLDOWN_MS;
+        bot.buryAnchorX = bot.x;
+        bot.buryAnchorZ = bot.z;
+        bot.state = 'burrowed';
+        continue;
+      }
+
+      const dist = human && human.alive ? Math.hypot(human.x - bot.x, human.z - bot.z) : Infinity;
+      const los =
+        human && human.alive && !this.segmentBlockedBySmoke(bot.x, bot.z, human.x, human.z);
+
+      // Just scored a kill: bury the gun and melt back into the crowd.
+      if (bot.playerKills > brain.lastKills) {
+        brain.lastKills = bot.playerKills;
+        brain.mode = 'blend';
+        brain.modeUntil = now + 9000 + Math.random() * 6000;
+        brain.spottedAt = 0;
+        if (bot.weapon === 'pistol' || bot.weapon === 'shotgun') {
+          bot.buryStartAt = now;
+          bot.buryAnchorX = bot.x;
+          bot.buryAnchorZ = bot.z;
+          bot.state = 'bury_gun';
+          continue;
+        }
+      }
+
+      // Mode transitions.
+      if (bot.hp < 35 && brain.mode !== 'retreat') {
+        brain.mode = 'retreat';
+        brain.modeUntil = now + 5000;
+      } else if (brain.mode === 'blend' && now >= brain.modeUntil && human?.alive) {
+        brain.mode = 'stalk';
+      } else if (brain.mode === 'retreat' && (now >= brain.modeUntil || bot.hp > 70)) {
+        brain.mode = 'blend';
+        brain.modeUntil = now + 5000 + Math.random() * 5000;
+        brain.spottedAt = 0;
+      }
+      if (
+        (brain.mode === 'stalk' || brain.mode === 'blend') &&
+        human?.alive &&
+        dist < GAME_CONSTANTS.BOT_ENGAGE_RANGE &&
+        los
+      ) {
+        if (brain.spottedAt === 0) brain.spottedAt = now;
+        if (now - brain.spottedAt >= GAME_CONSTANTS.BOT_REACTION_MS) brain.mode = 'combat';
+      } else if (brain.mode === 'combat' && (!human?.alive || dist > 55)) {
+        brain.mode = 'blend';
+        brain.modeUntil = now + 6000 + Math.random() * 5000;
+        brain.spottedAt = 0;
+        if (bot.weapon === 'pistol' || bot.weapon === 'shotgun') {
+          bot.buryStartAt = now;
+          bot.buryAnchorX = bot.x;
+          bot.buryAnchorZ = bot.z;
+          bot.state = 'bury_gun';
+          continue;
+        }
+      }
+
+      // Steering target + speed per mode.
+      let tx = brain.waypointX;
+      let tz = brain.waypointZ;
+      let speed: number = GAME_CONSTANTS.BLEND_WALK_SPEED;
+      if (brain.mode === 'blend') {
+        if (Math.hypot(tx - bot.x, tz - bot.z) < 2 || now >= brain.modeUntil) {
+          const wp = findSafeBeachSpawn();
+          brain.waypointX = wp.x;
+          brain.waypointZ = wp.z;
+          if (now >= brain.modeUntil && !human?.alive) brain.modeUntil = now + 6000;
+        }
+      } else if (human?.alive && brain.mode === 'stalk') {
+        tx = human.x;
+        tz = human.z;
+        speed = dist > 22 ? GAME_CONSTANTS.SPRINT_SPEED : GAME_CONSTANTS.WALK_SPEED;
+      } else if (human?.alive && brain.mode === 'combat') {
+        if (now >= brain.nextStrafeFlipAt) {
+          brain.strafeDir = brain.strafeDir === 1 ? -1 : 1;
+          brain.nextStrafeFlipAt = now + 1100 + Math.random() * 1400;
+        }
+        const dx = human.x - bot.x;
+        const dz = human.z - bot.z;
+        const d = Math.max(0.001, dist);
+        const radial = dist > GAME_CONSTANTS.BOT_PREFERRED_RANGE + 3 ? 1 : dist < 8 ? -1 : 0;
+        tx = bot.x + (dx / d) * radial * 6 + (-dz / d) * brain.strafeDir * 6;
+        tz = bot.z + (dz / d) * radial * 6 + (dx / d) * brain.strafeDir * 6;
+        speed = GAME_CONSTANTS.SPRINT_SPEED * 0.92;
+        bot.rotY = Math.atan2(dx, dz);
+      } else if (human?.alive && brain.mode === 'retreat') {
+        tx = bot.x + (bot.x - human.x);
+        tz = bot.z + (bot.z - human.z);
+        speed = GAME_CONSTANTS.SPRINT_SPEED;
+      }
+
+      // Dodge-roll sometimes while fighting a gun-exposed human.
+      let rolling = false;
+      if (
+        brain.mode === 'combat' &&
+        human?.alive &&
+        (human.weapon === 'pistol' || human.weapon === 'shotgun') &&
+        now >= brain.nextRollAt &&
+        Math.random() < dt * 0.55
+      ) {
+        rolling = true;
+        brain.nextRollAt = now + 2600 + Math.random() * 2600;
+        bot.rollStartedAt = now;
+        bot.lastAcceptedRollAt = now;
+        speed = GAME_CONSTANTS.ROLL_SPEED;
+        const dx = human.x - bot.x;
+        const dz = human.z - bot.z;
+        const d = Math.max(0.001, dist);
+        tx = bot.x + (-dz / d) * brain.strafeDir * 8;
+        tz = bot.z + (dx / d) * brain.strafeDir * 8;
+      }
+
+      // Move (terrain/collision resolved, never wades into kraken water).
+      const mdx = tx - bot.x;
+      const mdz = tz - bot.z;
+      const mLen = Math.hypot(mdx, mdz);
+      if (mLen > 0.4) {
+        let nx = bot.x + (mdx / mLen) * speed * dt;
+        let nz = bot.z + (mdz / mLen) * speed * dt;
+        if (getTerrainHeight(nx, nz) < -0.1) {
+          // Steer back toward island center instead of entering the sea.
+          const cl = Math.max(0.001, Math.hypot(bot.x, bot.z));
+          nx = bot.x - (bot.x / cl) * speed * dt;
+          nz = bot.z - (bot.z / cl) * speed * dt;
+        }
+        const resolved = resolveWorldBoundsAndCollisions(
+          nx, nz, GAME_CONSTANTS.CRAB_BASE_RADIUS * bot.scale
+        );
+        bot.x = resolved.x;
+        bot.z = resolved.z;
+        bot.y = getTerrainHeight(bot.x, bot.z);
+        if (brain.mode !== 'combat') bot.rotY = Math.atan2(mdx, mdz);
+        bot.state = rolling ? 'roll' : speed > GAME_CONSTANTS.WALK_SPEED ? 'walk' : 'walk';
+        if (brain.mode === 'blend' && Math.random() < dt * 0.02) {
+          bot.chatText = pickCrabLine();
+          bot.chatUntil = now + GAME_CONSTANTS.CHAT_BUBBLE_DURATION_MS;
+        }
+      } else {
+        bot.state = brain.mode === 'combat' ? 'cover' : 'idle';
+      }
+
+      // Combat actions.
+      if (brain.mode === 'combat' && human?.alive && los) {
+        if (dist <= GAME_CONSTANTS.KNIFE_RANGE && (bot.ammo <= 0 || Math.random() < 0.4)) {
+          this.handleKnife(bot, human.x - bot.x, human.z - bot.z, now);
+        } else if (bot.ammo <= 0) {
+          if (bot.clips > 0 && bot.reloadStartAt === null) {
+            bot.reloadStartAt = now;
+            bot.weapon = 'pistol';
+          } else if (bot.clips <= 0) {
+            // Out of ammo entirely: close in for the knife.
+            brain.mode = 'stalk';
+          }
+        } else if (now >= brain.nextShotAt && dist < GAME_CONSTANTS.PISTOL_RANGE) {
+          brain.nextShotAt =
+            now +
+            GAME_CONSTANTS.BOT_SHOT_INTERVAL_MIN_MS +
+            Math.random() *
+              (GAME_CONSTANTS.BOT_SHOT_INTERVAL_MAX_MS - GAME_CONSTANTS.BOT_SHOT_INTERVAL_MIN_MS);
+          // Aim at the chest with human-like error; slight imperfect lead.
+          const err = () =>
+            (Math.random() + Math.random() + Math.random() - 1.5) *
+            GAME_CONSTANTS.BOT_AIM_ERROR_RAD;
+          const dx = human.x - bot.x;
+          const dy = human.y + 0.65 * human.scale - (bot.y + 0.65 * bot.scale);
+          const dz = human.z - bot.z;
+          const yaw = Math.atan2(dx, dz) + err();
+          const horiz = Math.max(0.001, Math.hypot(dx, dz));
+          const pitch = Math.atan2(dy, horiz) + err() * 0.6;
+          this.handleShoot(
+            bot,
+            {
+              type: 'shoot',
+              originX: bot.x, originY: bot.y + 0.65 * bot.scale, originZ: bot.z,
+              dirX: Math.sin(yaw) * Math.cos(pitch),
+              dirY: Math.sin(pitch),
+              dirZ: Math.cos(yaw) * Math.cos(pitch),
+            },
+            now
+          );
+        }
+      }
+    }
+  }
+
+  /** Human players only: rival bots never hold the round clock open. */
+  private getJoinedPlayerCount(): number {
+    return this.getHumanCount();
   }
 
   private getLeaderboard(): LeaderboardEntry[] {

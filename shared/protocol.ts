@@ -33,7 +33,7 @@ export type HitZone = 'head' | 'body' | 'limb';
 //
 // CrabWire: [id, x, y, z, rotY, scale, hp, stateIdx, weaponIdx, buryProgress, flags, chatText?]
 // flags: bit0 cigarette-buffed, bit1 King Crab, bit2 golden crab,
-// bits3-5 wanted stars (0-5), bits6-8 shell color idx, bits9-11 hat idx,
+// bits3-5 reserved (was wanted stars, removed), bits6-8 shell, bits9-11 hat,
 // bit12 THE DEVIL (karma transformation), bit13 cooking a coconut bomb
 // (held in claw, fuse lit; visible tell for everyone).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
@@ -116,7 +116,6 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     smokeBuffed: ((c[10] ?? 0) & 1) === 1,
     isKing: ((c[10] ?? 0) & 2) === 2,
     isGolden: ((c[10] ?? 0) & 4) === 4,
-    wantedStars: ((c[10] ?? 0) >> 3) & 7,
     shellIdx: ((c[10] ?? 0) >> 6) & 7,
     hatIdx: ((c[10] ?? 0) >> 9) & 7,
     isDevil: ((c[10] ?? 0) & 4096) === 4096,
@@ -202,7 +201,6 @@ export interface CrabSnapshot {
   smokeBuffed: boolean;
   isKing: boolean;
   isGolden: boolean;
-  wantedStars: number;
   shellIdx: number;
   hatIdx: number;
   /** Karma transformation: killed 2 animals (parrots/seagulls), now THE DEVIL. */
@@ -318,7 +316,6 @@ export interface SelfPlayerState {
   npcKills: number;
   smokeBombs: number;
   coconuts: number;
-  wantedStars: number;
   streak: number;
   isKing: boolean;
   // Karma is deliberately NOT sent: the count is hidden. Innocent kills
@@ -403,6 +400,12 @@ export interface KillEvent {
   dirX: number;
   dirY: number;
   dirZ: number;
+}
+
+export interface RivalsEvent {
+  type: 'rivals';
+  /** true: solo rivals arrived; false: they retreated (friend joined). */
+  arrived: boolean;
 }
 
 export interface BuryCompleteEvent {
@@ -632,7 +635,8 @@ export type GameEffectEvent =
   | KrakenStrikeEvent
   | DevilTransformEvent
   | KarmaEvent
-  | ParrotSquawkEvent;
+  | ParrotSquawkEvent
+  | RivalsEvent;
 
 export type ServerMessage =
   | {

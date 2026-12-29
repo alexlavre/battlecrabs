@@ -347,11 +347,7 @@ export class CrabVisual {
   private hatGroup: THREE.Group | null = null;
   private crownGroup: THREE.Group | null = null;
   private cosmeticsKey = '';
-  private wantedSprite: THREE.Sprite | null = null;
-  private wantedKey = '';
   private devilGroup: THREE.Group | null = null;
-  private devilSprite: THREE.Sprite | null = null;
-  private devilKey = '';
 
   private prevPosX = 0;
   private prevPosZ = 0;
@@ -612,101 +608,6 @@ export class CrabVisual {
         this.bodyPivot.add(this.hatGroup);
       }
     }
-  }
-
-  /**
-   * Wanted nameplate: name + stars above the crab. At 3+ stars it renders
-   * through walls (depthTest off) so the hunted leader cannot hide.
-   */
-  public setWanted(stars: number, name: string): void {
-    const key = stars > 0 ? `${stars}|${name}` : '';
-    if (key === this.wantedKey) return;
-    this.wantedKey = key;
-    if (!key) {
-      if (this.wantedSprite) this.wantedSprite.visible = false;
-      return;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = 420;
-    canvas.height = 110;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = 'rgba(20,14,10,0.82)';
-    roundRect(ctx, 30, 8, 360, 92, 22);
-    ctx.fill();
-    ctx.strokeStyle = stars >= 3 ? '#ff4747' : '#f6c445';
-    ctx.lineWidth = 4;
-    roundRect(ctx, 30, 8, 360, 92, 22);
-    ctx.stroke();
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffd94a';
-    ctx.font = 'bold 34px "Nunito", sans-serif';
-    ctx.fillText('★'.repeat(stars) + '☆'.repeat(5 - stars), 210, 48);
-    ctx.fillStyle = '#faf5ea';
-    ctx.font = 'bold 30px "Nunito", sans-serif';
-    ctx.fillText(name.slice(0, 16), 210, 88);
-    const tex = new THREE.CanvasTexture(canvas);
-    if (!this.wantedSprite) {
-      this.wantedSprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })
-      );
-      this.wantedSprite.scale.set(3.1, 0.81, 1);
-      this.wantedSprite.position.set(0, 2.75, 0);
-      this.root.add(this.wantedSprite);
-    } else {
-      const mat = this.wantedSprite.material as THREE.SpriteMaterial;
-      mat.map?.dispose();
-      mat.map = tex;
-      mat.needsUpdate = true;
-    }
-    const mat = this.wantedSprite.material as THREE.SpriteMaterial;
-    mat.depthTest = stars < GAME_CONSTANTS.WANTED_NAMEPLATE_THROUGH_WALLS_STARS;
-    this.wantedSprite.renderOrder = mat.depthTest ? 12 : 30;
-    this.wantedSprite.visible = true;
-  }
-
-  /** Devil nameplate: through walls, everyone should know. */
-  public setDevil(isDevil: boolean, name: string): void {
-    const key = isDevil ? `devil|${name}` : '';
-    if (key === this.devilKey) return;
-    this.devilKey = key;
-    if (!key) {
-      if (this.devilSprite) this.devilSprite.visible = false;
-      return;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = 460;
-    canvas.height = 110;
-    const ctx = canvas.getContext('2d')!;
-    ctx.fillStyle = 'rgba(26,4,8,0.88)';
-    roundRect(ctx, 30, 8, 400, 92, 22);
-    ctx.fill();
-    ctx.strokeStyle = '#ff2a1e';
-    ctx.lineWidth = 5;
-    roundRect(ctx, 30, 8, 400, 92, 22);
-    ctx.stroke();
-    ctx.textAlign = 'center';
-    ctx.fillStyle = '#ff5a3c';
-    ctx.font = 'bold 36px "Nunito", sans-serif';
-    ctx.fillText('😈 THE DEVIL', 230, 50);
-    ctx.fillStyle = '#faf5ea';
-    ctx.font = 'bold 30px "Nunito", sans-serif';
-    ctx.fillText(name.slice(0, 16), 230, 90);
-    const tex = new THREE.CanvasTexture(canvas);
-    if (!this.devilSprite) {
-      this.devilSprite = new THREE.Sprite(
-        new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false })
-      );
-      this.devilSprite.scale.set(3.4, 0.81, 1);
-      this.devilSprite.position.set(0, 3.55, 0);
-      this.devilSprite.renderOrder = 31;
-      this.root.add(this.devilSprite);
-    } else {
-      const mat = this.devilSprite.material as THREE.SpriteMaterial;
-      mat.map?.dispose();
-      mat.map = tex;
-      mat.needsUpdate = true;
-    }
-    this.devilSprite.visible = true;
   }
 
   public setScale(scale: number): void {
@@ -1146,10 +1047,6 @@ export class CrabVisual {
     if (this.hpSprite) {
       this.hpTex?.dispose();
       this.hpSprite.material.dispose();
-    }
-    if (this.wantedSprite) {
-      (this.wantedSprite.material as THREE.SpriteMaterial).map?.dispose();
-      this.wantedSprite.material.dispose();
     }
     this.ownShellMat.dispose();
   }

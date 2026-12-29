@@ -950,23 +950,6 @@ export class SoundManager {
     noise.start(now); noise.stop(now + 0.18);
   }
 
-  /** Wanted star gained: two-note police-ish chirp, unmistakable. */
-  public playWantedStar(stars: number): void {
-    if (this.muted || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    [880, 1174].forEach((freq, i) => {
-      if (!this.ctx) return;
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      osc.type = 'square';
-      const t = now + i * 0.09;
-      osc.frequency.setValueAtTime(freq + stars * 40, t);
-      g.gain.setValueAtTime(0.07, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
-      osc.connect(g); g.connect(this.ctx.destination);
-      osc.start(t); osc.stop(t + 0.1);
-    });
-  }
 
   /** Golden crab sparkle: proximity 0..1 raises pitch + volume. */
   public playGoldenSparkle(proximity: number): void {

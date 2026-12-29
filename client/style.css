@@ -1239,7 +1239,7 @@ body.dead #seagull-threat {
   }
 }
 
-/* --- Arcade mega-pass: rounds, mutators, wanted, throwables, cosmetics --- */
+/* --- Arcade mega-pass: rounds, mutators, throwables, cosmetics --- */
 .round-hud {
   position: absolute;
   top: 12px;
@@ -1282,14 +1282,6 @@ body.dead #seagull-threat {
   border-radius: 999px;
   padding: 3px 12px;
   backdrop-filter: blur(8px);
-}
-.wanted-stars {
-  font-size: 0.95rem;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  color: #ffd94a;
-  text-shadow: 0 0 12px rgba(255, 71, 71, 0.8), 0 2px 8px rgba(0, 0, 0, 0.6);
-  animation: timerPulse 0.6s ease-in-out infinite alternate;
 }
 /* Hidden karma popup: floats up and fades on innocent NPC kills.
    There is deliberately no karma counter anywhere in the HUD. */
@@ -1458,7 +1450,7 @@ body.dead #seagull-threat {
 .cosmetics-note { font-size: 0.74rem; color: var(--muted); font-weight: 700; }
 
 @media (prefers-reduced-motion: reduce) {
-  .round-timer.urgent, .wanted-stars, .streak-chip { animation: none; }
+  .round-timer.urgent, .streak-chip { animation: none; }
 }
 
 /* Feel pass: hitmarker punch-pop + final-minute timer emphasis */

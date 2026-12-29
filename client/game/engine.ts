@@ -189,7 +189,6 @@ export class BattleCrabsEngine {
   private hitstopUntil = 0; // client timescale dip on your kill
   private sprintFovBlend = 0;
   private footstepAcc = 0;
-  private prevWantedStars = 0;
   private lastGoldenSparkleAt = 0;
   private knockVx = 0;
   private knockVz = 0;
@@ -1035,10 +1034,6 @@ export class BattleCrabsEngine {
           }
           this.prevReloading = isReloadingNow;
           this.prevAlive = msg.self.alive;
-          if (msg.self.wantedStars > this.prevWantedStars && msg.self.alive) {
-            this.sound.playWantedStar(msg.self.wantedStars);
-          }
-          this.prevWantedStars = msg.self.wantedStars;
           this.selfState = msg.self;
           if (this.coconutAiming) {
             if (!msg.self.alive) {
@@ -1118,8 +1113,7 @@ export class BattleCrabsEngine {
       crab.smokeBuffed = snap.smokeBuffed;
       crab.coconutCooking = snap.coconutCooking;
       crab.setCosmetics(snap.shellIdx, snap.hatIdx, snap.isKing, snap.isGolden, snap.isDevil);
-      crab.setWanted(snap.wantedStars, this.roster.get(snap.id) ?? '');
-      crab.setDevil(snap.isDevil, this.roster.get(snap.id) ?? '');
+      // Devil: wings/horns/embers only, no overhead label (by design).
       const taunt = this.tauntBubbles.get(snap.id);
       if (taunt && performance.now() < taunt.until) {
         crab.setChatText(taunt.text);
@@ -1921,6 +1915,16 @@ export class BattleCrabsEngine {
         break;
       }
 
+      case 'rivals': {
+        this.callbacks.onBigBanner(
+          ev.arrived ? '🦀 RIVAL CRABS INBOUND' : '🦀 RIVALS RETREAT',
+          ev.arrived
+            ? 'Clawdia and Sir Pinchalot are hunting you. Good luck.'
+            : 'A friend joined, so the rivals melted into the crowd.',
+          ev.arrived ? 'danger' : 'stealth'
+        );
+        break;
+      }
       case 'parrot_squawk': {
         const d = distToPlayer(ev.x, ev.z);
         if (d <= GAME_CONSTANTS.PARROT_NOISE_RADIUS) {
