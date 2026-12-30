@@ -353,6 +353,7 @@ export const GAME_CONSTANTS = {
   VOICE_CONNECT_DISTANCE: 46, // start connecting before voices are audible
   VOICE_DISCONNECT_DISTANCE: 58, // hysteresis so boundary peers do not flap
   VOICE_DEAD_LISTENER_MULTIPLIER: 0.25, // ghosts hear faintly, cannot talk
+  VOICE_PEAK_GAIN: 1.45, // close-range boost; master limiter catches peaks
 } as const;
 
 /**
@@ -374,6 +375,7 @@ export function voiceGain(dist: number, speakerAlive = true, listenerAlive = tru
     gain = 0.5 * (1 + Math.cos(Math.PI * t)); // smooth 1 -> 0
     gain = Math.pow(gain, 1.35); // a touch quieter through the mid-range
   }
+  gain *= GAME_CONSTANTS.VOICE_PEAK_GAIN;
   return listenerAlive ? gain : gain * GAME_CONSTANTS.VOICE_DEAD_LISTENER_MULTIPLIER;
 }
 

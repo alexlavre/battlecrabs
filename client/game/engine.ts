@@ -1566,13 +1566,9 @@ export class BattleCrabsEngine {
         crab.setChatText(taunt.text);
       } else {
         if (taunt) this.tauntBubbles.delete(snap.id);
-        crab.setChatText(
-          snap.voiceSpeaking
-            ? snap.chatText
-              ? `🎙️ ${snap.chatText}`
-              : '🎙️'
-            : snap.chatText
-        );
+        // No overhead speaking bubble (Alex's call): the leaderboard
+        // 🎙️ and HUD mic glow are the speaking indicators.
+        crab.setChatText(snap.chatText);
       }
 
       // For local player, keep local movement states responsive while trusting server bury/slash/dig!

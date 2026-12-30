@@ -194,7 +194,16 @@ export class VoiceChat {
       this.audioCtx = new AudioCtx();
       this.masterGain = this.audioCtx.createGain();
       this.masterGain.gain.value = this.hearMuted ? 0 : 1;
-      this.masterGain.connect(this.audioCtx.destination);
+      // Soft limiter: peak gain is boosted (VOICE_PEAK_GAIN), so catch
+      // loud talkers / stacked voices before they clip or distort.
+      const limiter = this.audioCtx.createDynamicsCompressor();
+      limiter.threshold.value = -14;
+      limiter.knee.value = 18;
+      limiter.ratio.value = 16;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.25;
+      this.masterGain.connect(limiter);
+      limiter.connect(this.audioCtx.destination);
       // Attach any remote streams that arrived before the context.
       for (const peer of this.peers.values()) {
         if (peer.stream && !peer.source) this.attachRemoteAudio(peer);
