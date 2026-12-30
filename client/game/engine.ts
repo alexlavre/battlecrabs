@@ -32,6 +32,7 @@ import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { ParrotVisual } from './parrotMesh';
 import { PredatorSeagullVisual } from './seagullMesh';
 import { WildlifeVisual } from './wildlifeMesh';
+import { seagullQteFromHeight, stickSpeedFactor, stickTier, type SeagullQteState } from '../touchMath';
 
 export interface HudUpdateData {
   connected: boolean;
@@ -63,7 +64,22 @@ export interface HudUpdateData {
   eatingFood: 'seaweed' | 'starfish' | null;
   cinematicActive: boolean; // initial-join cinematic: HUD hidden, letterbox up
   cinematicTitle: boolean; // title slam phase of the cinematic
+  // Touch context INTERACT button (mirrors handleInteractPress priority).
+  touchInteractLabel: string;
+  touchInteractEnabled: boolean;
+  touchInteractProgress: number; // 0..1 hold-channel progress
 }
+
+/** Discrete actions the touch layer can synthesize (phase 1 + coconut). */
+export type TouchAction =
+  | 'fire'
+  | 'ads'
+  | 'roll'
+  | 'jump'
+  | 'interact'
+  | 'burrow'
+  | 'reload'
+  | 'coconut';
 
 export interface EngineCallbacks {
   onHudUpdate: (data: HudUpdateData) => void;
@@ -72,7 +88,7 @@ export interface EngineCallbacks {
   onRecoilKick: () => void;
   onHitmarker: (isPlayer: boolean, headshot?: boolean) => void;
   onDamageFlash: () => void;
-  onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean) => void;
+  onSeagullThreat: (active: boolean, angleRad: number, isBurrowed: boolean, qte?: SeagullQteState | null) => void;
   onToggleHelp: () => void;
   onRoundEnd: (winnerName: string | null, standings: LeaderboardEntry[], roundNumber: number) => void;
   onKarmaPopup: (delta: number) => void; // animal/coffee kill: flash karma delta (no counter)
@@ -136,6 +152,14 @@ export class BattleCrabsEngine {
     data: ShotgunPickupSnapshot;
   } | null = null;
   private readonly keys: Set<string> = new Set();
+  // Mobile MVP touch layer state. touchMode only gates pointer lock,
+  // quality tier, LOD distance and prompt wording; every gameplay
+  // handler below is shared with keyboard/mouse.
+  private touchMode = false;
+  private touchMoveF = 0;
+  private touchMoveR = 0;
+  private touchMoveMagnitude = 0;
+  private touchFireHeld = false;
 
   private connected = false;
   private joined = false;
@@ -250,13 +274,14 @@ export class BattleCrabsEngine {
   private prevReloading = false;
   private rafId = 0;
 
-  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+  constructor(container: HTMLElement, callbacks: EngineCallbacks, options?: { touchMode?: boolean }) {
     this.callbacks = callbacks;
+    this.touchMode = !!options?.touchMode;
     this.sound = new SoundManager();
-    this.env = createWorldEnvironment(container);
+    this.env = createWorldEnvironment(container, { lowQuality: this.touchMode });
     this.island = createIslandVisuals();
     this.env.scene.add(this.island.group);
-    this.particles = new ParticleSystem(this.env.scene);
+    this.particles = new ParticleSystem(this.env.scene, this.touchMode ? 0.5 : 1);
     // Coconut trajectory preview: pooled dots + landing ring, hidden
     // unless holding [H]. Dots/ring turn green -> amber -> red as the
     // 3s cook fuse burns down.
@@ -297,7 +322,148 @@ export class BattleCrabsEngine {
     this.network.send({ type: 'join', name: nickname, shellIdx, hatIdx, mutator });
   }
 
+  public get isTouchMode(): boolean {
+    return this.touchMode;
+  }
+
+  /**
+   * Hybrid laptops: reveal touch UI after the first real touch.
+   * Quality tier is applied at construction when touch is detected
+   * up front; a late switch still drops pixel ratio/shadow size.
+   */
+  public setTouchMode(on: boolean): void {
+    if (this.touchMode === on) return;
+    this.touchMode = on;
+    if (on) {
+      this.keys.clear();
+      this.isAiming = false;
+      this.isDraggingCamera = false;
+      if (document.pointerLockElement) document.exitPointerLock();
+      this.env.setLowQuality();
+      this.particles.setCapScale(0.5);
+    } else {
+      this.setTouchMove(0, 0, 0);
+      this.touchFireHeld = false;
+    }
+    this.emitHud();
+  }
+
+  public resize(): void {
+    this.env.resize();
+  }
+
+  /** Tap-to-skip for the cinematic join (same 300ms grace as keys). */
+  public skipCinematic(): void {
+    if (this.cinematicActive && performance.now() - this.cinematicStartedAt > 300) {
+      this.finishCinematic(true);
+    }
+  }
+
+  /** Analog stick intent from the touch layer (unit dir + magnitude). */
+  public setTouchMove(f: number, r: number, magnitude: number): void {
+    this.touchMoveF = f;
+    this.touchMoveR = r;
+    this.touchMoveMagnitude = Math.max(0, Math.min(1, magnitude));
+  }
+
+  /**
+   * Shared look math for mouse and touch drag. While cooking a
+   * coconut the delta drives the ground TARGET (camera stays put),
+   * exactly as mouse movement does; otherwise it orbits the camera
+   * with ADS-tightened sensitivity. `scale` lets touch drags cover
+   * more angle per pixel than a mouse.
+   */
+  public applyLookDelta(dx: number, dy: number, scale = 1): void {
+    if (!this.joined) return;
+    if (this.coconutAiming) {
+      const sens = GAME_CONSTANTS.COCONUT_TARGET_MOUSE_SENSITIVITY;
+      const fwdX = -Math.sin(this.camYaw);
+      const fwdZ = -Math.cos(this.camYaw);
+      const rightX = Math.cos(this.camYaw);
+      const rightZ = -Math.sin(this.camYaw);
+      this.coconutTargetX += (rightX * dx - fwdX * dy) * sens;
+      this.coconutTargetZ += (rightZ * dx - fwdZ * dy) * sens;
+      const clamped = clampCoconutTarget(this.px, this.pz, this.coconutTargetX, this.coconutTargetZ);
+      this.coconutTargetX = clamped.x;
+      this.coconutTargetZ = clamped.z;
+      return;
+    }
+    const sensitivity = 0.0032 * (1 - this.aimFactor * 0.46) * scale;
+    this.camYaw -= dx * sensitivity;
+    // Full sky-to-ground vertical look (-1.22 rad = high into the sky, +1.22 rad = down at the sand)
+    this.camPitch = clamp(this.camPitch + dy * sensitivity, -1.22, 1.22);
+  }
+
+  /**
+   * Discrete touch actions dispatch to the exact handlers the
+   * keyboard/mouse use, with identical press/hold/cancel semantics.
+   */
+  public pressAction(action: TouchAction, phase: 'down' | 'up'): void {
+    if (!this.joined) return;
+    this.sound.unlock();
+    if (this.cinematicActive) {
+      if (phase === 'down') this.skipCinematic();
+      return;
+    }
+    if (phase === 'up') {
+      if (action === 'fire') this.touchFireHeld = false;
+      else if (action === 'interact') this.cancelInteractHold();
+      else if (action === 'coconut' && this.coconutAiming) this.releaseCoconutAim();
+      return;
+    }
+    if (!this.selfState?.alive) return;
+    switch (action) {
+      case 'fire':
+        if (!this.coconutAiming) {
+          this.touchFireHeld = true;
+          this.performPrimaryAttack();
+        }
+        break;
+      case 'ads':
+        if (this.isAiming) {
+          this.isAiming = false;
+          this.emitHud();
+        } else if (!this.isActionLocked()) {
+          const hasFirearm =
+            this.selfState.shotgunAmmo > 0 ||
+            this.selfState.ammo > 0 ||
+            this.selfState.clips > 0;
+          if (hasFirearm) {
+            this.isAiming = true;
+            this.emitHud();
+          }
+        }
+        break;
+      case 'roll':
+        this.crouchCover = false;
+        this.tryRoll();
+        break;
+      case 'jump':
+        this.crouchCover = false;
+        this.tryJump();
+        break;
+      case 'interact':
+        if (!this.coconutAiming) this.handleInteractPress();
+        break;
+      case 'burrow':
+        this.tryBurrow();
+        break;
+      case 'reload':
+        this.pressReload();
+        break;
+      case 'coconut':
+        this.startCoconutAim();
+        break;
+    }
+  }
+
+  /** Mode-aware prompt wording: touch never shows keyboard hints. */
+  private hint(pc: string, touch: string): string {
+    return this.touchMode ? touch : pc;
+  }
+
   public requestPointerLock(): void {
+    if (this.touchMode) return; // touch mode never captures the pointer
     if (!this.joined) return;
     this.sound.unlock();
     const el = this.env.renderer.domElement;
@@ -334,6 +500,8 @@ export class BattleCrabsEngine {
     // rather than letting it explode in hand while tabbed away.
     if (this.coconutAiming) this.releaseCoconutAim();
     this.keys.clear();
+    this.setTouchMove(0, 0, 0);
+    this.touchFireHeld = false;
     this.isAiming = false;
     this.isDraggingCamera = false;
     if (this.holdingBuryKey) {
@@ -421,16 +589,7 @@ export class BattleCrabsEngine {
     // Reload pistol by hitting [R]. Meme egg: three quick [R] presses
     // near the shipwreck attempt the Crab Rave (server validates).
     if (!e.repeat && e.code === 'KeyR') {
-      const nowMs = performance.now();
-      this.rPressTimes = this.rPressTimes.filter(
-        (t) => nowMs - t < GAME_CONSTANTS.RAVE_PRESS_WINDOW_MS
-      );
-      this.rPressTimes.push(nowMs);
-      if (this.rPressTimes.length >= 3) {
-        this.rPressTimes = [];
-        this.network.send({ type: 'rave_attempt' });
-      }
-      this.tryReload();
+      this.pressReload();
       return;
     }
 
@@ -497,24 +656,7 @@ export class BattleCrabsEngine {
       }
     }
     if (e.code === 'KeyE') {
-      if (this.holdingBuryKey) {
-        this.holdingBuryKey = false;
-        if (this.selfState && this.selfState.buryProgress > 0) {
-          this.network.send({ type: 'bury_cancel' });
-        }
-      }
-      if (this.holdingLootKey) {
-        this.holdingLootKey = false;
-        if (this.selfState && this.selfState.lootProgress > 0) {
-          this.network.send({ type: 'loot_cancel' });
-        }
-      }
-      if (this.holdingSmokeKey) {
-        this.holdingSmokeKey = false;
-        if (this.selfState && this.selfState.smokeProgress > 0) {
-          this.network.send({ type: 'smoke_cancel' });
-        }
-      }
+      this.cancelInteractHold();
     }
   };
 
@@ -577,7 +719,7 @@ export class BattleCrabsEngine {
       state: 'idle',
     });
     this.callbacks.onFeedEvent(
-      'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
+      this.hint('You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).', 'You blended into the beach! FIRE to shoot, hold HIDE GUN (3s) to bury it.'),
       'info'
     );
     this.emitHud();
@@ -588,13 +730,49 @@ export class BattleCrabsEngine {
     return !!this.selfState?.alive && (this.selfState?.smokeBuffRemainingMs ?? 0) > 0;
   }
 
+  /** [R] / touch RELOAD: reload + triple-press Crab Rave attempt. */
+  private pressReload(): void {
+    const nowMs = performance.now();
+    this.rPressTimes = this.rPressTimes.filter(
+      (t) => nowMs - t < GAME_CONSTANTS.RAVE_PRESS_WINDOW_MS
+    );
+    this.rPressTimes.push(nowMs);
+    if (this.rPressTimes.length >= 3) {
+      this.rPressTimes = [];
+      this.network.send({ type: 'rave_attempt' });
+    }
+    this.tryReload();
+  }
+
+  /** [E] released / INTERACT button released: cancel hold channels. */
+  private cancelInteractHold(): void {
+    if (this.holdingBuryKey) {
+      this.holdingBuryKey = false;
+      if (this.selfState && this.selfState.buryProgress > 0) {
+        this.network.send({ type: 'bury_cancel' });
+      }
+    }
+    if (this.holdingLootKey) {
+      this.holdingLootKey = false;
+      if (this.selfState && this.selfState.lootProgress > 0) {
+        this.network.send({ type: 'loot_cancel' });
+      }
+    }
+    if (this.holdingSmokeKey) {
+      this.holdingSmokeKey = false;
+      if (this.selfState && this.selfState.smokeProgress > 0) {
+        this.network.send({ type: 'smoke_cancel' });
+      }
+    }
+  }
+
   private tryReload(): void {
     if (!this.selfState || !this.selfState.alive || this.isActionLocked()) return;
     if (this.selfState.reloadProgress > 0) return;
     if (this.selfState.ammo >= this.selfState.maxAmmo) return;
     if (this.selfState.clips <= 0) {
       this.sound.playDryClick();
-      this.callbacks.onFeedEvent('No clips left! Find a treasure box [Hold E].', 'info');
+      this.callbacks.onFeedEvent(this.hint('No clips left! Find a treasure box [Hold E].', 'No clips left! Find a treasure box and hold LOOT.'), 'info');
       return;
     }
     this.sound.playReloadClick(false);
@@ -671,7 +849,7 @@ export class BattleCrabsEngine {
     }
     if (!this.selfState?.alive || this.isActionLocked()) return;
     if (this.selfState.smokeBombs <= 0) {
-      this.callbacks.onFeedEvent('No smoke bombs! Loot a treasure box [Hold E].', 'info');
+      this.callbacks.onFeedEvent(this.hint('No smoke bombs! Loot a treasure box [Hold E].', 'No smoke bombs! Loot a treasure box.'), 'info');
       return;
     }
     const dir = this.cameraAimDirection();
@@ -824,7 +1002,7 @@ export class BattleCrabsEngine {
     // 1b. Grab the coconut bomb pickup.
     if (this.isNearCoconut()) {
       if ((this.selfState.coconuts ?? 0) >= 1) {
-        this.callbacks.onFeedEvent('Already carrying a coconut bomb [H] to throw.', 'info');
+        this.callbacks.onFeedEvent(this.hint('Already carrying a coconut bomb [H] to throw.', 'Already carrying a coconut bomb — hold 🥥 to throw.'), 'info');
       } else {
         this.network.send({ type: 'pickup_coconut' });
       }
@@ -865,6 +1043,7 @@ export class BattleCrabsEngine {
   }
 
   private onMouseDown = (e: MouseEvent): void => {
+    if (this.touchMode) return; // synthesized tap: never pointer-lock/fire
     if (!this.joined) return;
     this.sound.unlock();
     if (this.cinematicActive) {
@@ -920,9 +1099,10 @@ export class BattleCrabsEngine {
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (!this.joined) return;
+    if (!this.joined || this.touchMode) return;
     // Coconut aiming: mouse drives the ground TARGET, camera stays put.
     // Mouse forward (up) pushes the target farther, sideways slides it.
+    // applyLookDelta owns that branch (shared with touch slide-aim).
     if (this.coconutAiming) {
       let dx = e.movementX;
       let dy = e.movementY;
@@ -932,32 +1112,18 @@ export class BattleCrabsEngine {
         this.lastDragX = e.clientX;
         this.lastDragY = e.clientY;
       }
-      const sens = GAME_CONSTANTS.COCONUT_TARGET_MOUSE_SENSITIVITY;
-      const fwdX = -Math.sin(this.camYaw);
-      const fwdZ = -Math.cos(this.camYaw);
-      const rightX = Math.cos(this.camYaw);
-      const rightZ = -Math.sin(this.camYaw);
-      this.coconutTargetX += (rightX * dx - fwdX * dy) * sens;
-      this.coconutTargetZ += (rightZ * dx - fwdZ * dy) * sens;
-      const clamped = clampCoconutTarget(this.px, this.pz, this.coconutTargetX, this.coconutTargetZ);
-      this.coconutTargetX = clamped.x;
-      this.coconutTargetZ = clamped.z;
+      this.applyLookDelta(dx, dy, 1);
       return;
     }
-    // Fluid 3D look sensitivity (tighter when ADS zoomed with Right Click)
-    const sensitivity = 0.0032 * (1 - this.aimFactor * 0.46);
-
     if (this.pointerLocked) {
-      this.camYaw -= e.movementX * sensitivity;
-      // Full sky-to-ground vertical look (-1.22 rad = high into the sky, +1.22 rad = down at the sand)
-      this.camPitch = clamp(this.camPitch + e.movementY * sensitivity, -1.22, 1.22);
+      this.applyLookDelta(e.movementX, e.movementY, 1);
     } else if (this.isDraggingCamera) {
       const dx = e.clientX - this.lastDragX;
       const dy = e.clientY - this.lastDragY;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
-      this.camYaw -= dx * 0.006;
-      this.camPitch = clamp(this.camPitch + dy * 0.006, -1.22, 1.22);
+      // 0.0032 * 1.875 = 0.006, the original right-drag sensitivity.
+      this.applyLookDelta(dx, dy, 1.875);
     }
   };
 
@@ -1024,7 +1190,7 @@ export class BattleCrabsEngine {
       if (this.selfState.ammo <= 0) {
         if (this.selfState.clips > 0) {
           this.sound.playDryClick();
-          this.callbacks.onFeedEvent(`Empty! Press [R] to reload (${this.selfState.clips} clips left).`, 'info');
+          this.callbacks.onFeedEvent(this.hint(`Empty! Press [R] to reload (${this.selfState.clips} clips left).`, `Empty! Tap ↻ to reload (${this.selfState.clips} clips left).`), 'info');
         } else {
           // Completely out of bullets AND clips -> slash with small close-range knife!
           this.performKnifeAttack();
@@ -1188,7 +1354,7 @@ export class BattleCrabsEngine {
           this.sound.playCinematicWhoosh();
         } else {
           this.callbacks.onFeedEvent(
-            'You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).',
+            this.hint('You blended into the beach! Shoot with Left Click, Hide Gun with [E] (3s).', 'You blended into the beach! FIRE to shoot, hold HIDE GUN (3s) to bury it.'),
             'info'
           );
         }
@@ -1811,7 +1977,7 @@ export class BattleCrabsEngine {
         } else if (ev.targetId === this.playerId) {
           this.callbacks.onBigBanner(
             'SEAGULL LOCKED ON!',
-            'It tracks you — burrow [Q], or roll [V] at the last instant!',
+            this.hint('It tracks you — burrow [Q], or roll [V] at the last instant!', 'It tracks you — BURROW, or ROLL in the green!'),
             'danger'
           );
         }
@@ -1912,7 +2078,7 @@ export class BattleCrabsEngine {
           if (isSelfKiller) {
             this.callbacks.onBigBanner(
               ev.headshot ? 'HEADSHOT ELIMINATION!' : 'REAL PLAYER ELIMINATED!',
-              `${ev.victimName ?? 'Rival Crab'} down! Hold [E] to hide your pistol!`,
+              this.hint(`${ev.victimName ?? 'Rival Crab'} down! Hold [E] to hide your pistol!`, `${ev.victimName ?? 'Rival Crab'} down! Hold HIDE GUN to bury your pistol!`),
               'victory'
             );
           }
@@ -1990,7 +2156,7 @@ export class BattleCrabsEngine {
           this.sound.playTreasureChime();
           this.callbacks.onBigBanner(
             '+2 CLIPS · +1 SMOKE BOMB!',
-            'Treasure box looted — [R] reload · [G] smoke bomb (max 1).',
+            this.hint('Treasure box looted — [R] reload · [G] smoke bomb (max 1).', 'Treasure box looted — ↻ reloads your pistol.'),
             'victory'
           );
         }
@@ -2087,7 +2253,7 @@ export class BattleCrabsEngine {
           this.sound.playTreasureChime();
           this.callbacks.onBigBanner(
             '🥥 COCONUT BOMB!',
-            'Hold [H], mouse aims the target — release to throw. It cooks for 3s: hold too long and it explodes in your claw!',
+            this.hint('Hold [H], mouse aims the target — release to throw. It cooks for 3s: hold too long and it explodes in your claw!', 'Hold 🥥, slide to aim the target — release to throw. It cooks for 3s: hold too long and it explodes in your claw!'),
             'victory'
           );
         }
@@ -2345,7 +2511,7 @@ export class BattleCrabsEngine {
         }
         if (ev.targetId === this.playerId && performance.now() - this.lastParrotFeedAt > 6000) {
           this.lastParrotFeedAt = performance.now();
-          this.callbacks.onFeedEvent('🦜 A parrot is snitching on your exposed gun! Bury it [E]!', 'info');
+          this.callbacks.onFeedEvent(this.hint('🦜 A parrot is snitching on your exposed gun! Bury it [E]!', '🦜 A parrot is snitching on your exposed gun! Hold HIDE GUN!'), 'info');
         }
         break;
       }
@@ -2368,7 +2534,7 @@ export class BattleCrabsEngine {
         this.camShake = Math.min(0.8, this.camShake + 0.5);
         this.callbacks.onBigBanner(
           '🌋 ERUPTION!',
-          `${ev.rockCount} lava rocks inbound — direct hit = instant death, burrow [Q] to hide!`,
+          this.hint(`${ev.rockCount} lava rocks inbound — direct hit = instant death, burrow [Q] to hide!`, `${ev.rockCount} lava rocks inbound — direct hit = instant death, BURROW to hide!`),
           'danger'
         );
         break;
@@ -2419,13 +2585,21 @@ export class BattleCrabsEngine {
     }
   }
 
-  private getInputMoveDirection(): { x: number; z: number; len: number; f: number; r: number } {
+  private getInputMoveDirection(): { x: number; z: number; len: number; f: number; r: number; magnitude: number } {
     let f = 0;
     let r = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) f += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) f -= 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) r += 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) r -= 1;
+    let magnitude = 1;
+    if (this.touchMoveMagnitude > 0) {
+      // Analog stick: unit direction components + deflection.
+      f = this.touchMoveF;
+      r = this.touchMoveR;
+      magnitude = this.touchMoveMagnitude;
+    } else {
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) f += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) f -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) r += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) r -= 1;
+    }
 
     const fwdX = -Math.sin(this.camYaw);
     const fwdZ = -Math.cos(this.camYaw);
@@ -2435,8 +2609,8 @@ export class BattleCrabsEngine {
     const mx = fwdX * f + rightX * r;
     const mz = fwdZ * f + rightZ * r;
     const len = Math.hypot(mx, mz);
-    if (len < 0.001) return { x: 0, z: 0, len: 0, f: 0, r: 0 };
-    return { x: mx / len, z: mz / len, len: 1, f, r };
+    if (len < 0.001) return { x: 0, z: 0, len: 0, f: 0, r: 0, magnitude: 0 };
+    return { x: mx / len, z: mz / len, len: 1, f, r, magnitude };
   }
 
   private updateLocalPlayer(dt: number, now: number): void {
@@ -2493,6 +2667,7 @@ export class BattleCrabsEngine {
     const isRolling = !isLocked && !this.coconutAiming && now < this.rollEndTime;
     const move = this.getInputMoveDirection();
     const shiftHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const touchTier = this.touchMoveMagnitude > 0 ? stickTier(move.magnitude) : 'idle';
 
     // Detect nearby edible beach food (seaweed or starfish) for faster stamina recovery!
     this.nearbyFood = getNearbyFoodAt(this.px, this.pz);
@@ -2517,7 +2692,7 @@ export class BattleCrabsEngine {
 
     // Hold Shift while moving to Sprint (exact 3 seconds full stamina; pauses while aiming!)
     const wantsSprint =
-      !isLocked && !this.coconutAiming && !isRolling && !this.crouchCover && !canAim && shiftHeld && move.len > 0.01;
+      !isLocked && !this.coconutAiming && !isRolling && !this.crouchCover && !canAim && (shiftHeld || touchTier === 'sprint') && move.len > 0.01;
     if (wantsSprint && (buffed || (!this.staminaExhausted && this.stamina > 0))) {
       this.isSprinting = true;
       if (!buffed) {
@@ -2567,7 +2742,8 @@ export class BattleCrabsEngine {
     } else if (move.len > 0.01) {
       localState = this.crouchCover ? 'cover' : 'walk';
       const blendWalk =
-        this.keys.has('AltLeft') || this.keys.has('AltRight') || this.keys.has('ControlLeft');
+        this.keys.has('AltLeft') || this.keys.has('AltRight') || this.keys.has('ControlLeft') ||
+        touchTier === 'blend';
       const baseSpeed = this.crouchCover
         ? GAME_CONSTANTS.BLEND_WALK_SPEED * 0.92
         : canAim
@@ -2586,8 +2762,12 @@ export class BattleCrabsEngine {
         (Math.abs(move.f) * (move.f < 0 ? GAME_CONSTANTS.BACKPEDAL_SPEED_MULTIPLIER : 1) +
           Math.abs(move.r) * GAME_CONSTANTS.STRAFE_SPEED_MULTIPLIER) /
         Math.max(1, Math.abs(move.f) + Math.abs(move.r));
+      const analogFactor =
+        this.touchMoveMagnitude > 0
+          ? stickSpeedFactor(move.magnitude, GAME_CONSTANTS.BLEND_WALK_SPEED, GAME_CONSTANTS.WALK_SPEED)
+          : 1;
       const speed =
-        baseSpeed * dirMult * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
+        baseSpeed * analogFactor * dirMult * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
         (this.coconutAiming ? GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER : 1);
       // Footsteps: distance-based scuttle steps with surface sound + puffs.
       if (this.grounded) {
@@ -2906,11 +3086,36 @@ export class BattleCrabsEngine {
     }
   }
 
+  /** Context label for the touch INTERACT button (E-key priority). */
+  private touchInteractContext(): { label: string; enabled: boolean; progress: number } {
+    const self = this.selfState;
+    if (!this.joined || !self?.alive || this.cinematicActive) {
+      return { label: 'HIDE GUN', enabled: false, progress: 0 };
+    }
+    const progress = Math.max(self.buryProgress, self.lootProgress, self.smokeProgress);
+    if (this.isNearShotgun()) return { label: 'GRAB SHOTGUN', enabled: true, progress };
+    if (this.isNearCoconut()) {
+      return {
+        label: (self.coconuts ?? 0) >= 1 ? '🥥 CARRYING' : 'GRAB 🥥',
+        enabled: true,
+        progress,
+      };
+    }
+    if (this.nearGoldenToilet()) return { label: 'SIT 👑', enabled: true, progress };
+    if (this.findNearestCigPack()) return { label: 'HOLD · SMOKE', enabled: true, progress };
+    if (this.findNearestAmmoBox()) return { label: 'HOLD · LOOT', enabled: true, progress };
+    if (self.weapon === 'pistol' || self.weapon === 'shotgun') {
+      return { label: 'HOLD · HIDE GUN', enabled: true, progress };
+    }
+    return { label: 'BLEND IN', enabled: false, progress };
+  }
+
   private emitHud(): void {
     const now = performance.now();
     const rollRemaining = Math.max(0, this.rollCooldownEnd - now);
     const rollReadyRatio = 1 - Math.min(1, rollRemaining / GAME_CONSTANTS.ROLL_COOLDOWN_MS);
 
+    const touchInteract = this.touchInteractContext();
     this.callbacks.onHudUpdate({
       connected: this.connected,
       joined: this.joined,
@@ -2944,6 +3149,9 @@ export class BattleCrabsEngine {
       eatingFood: this.nearbyFood,
       cinematicActive: this.cinematicActive,
       cinematicTitle: this.cinematicActive && this.cinematicT(now) >= 0.12 && this.cinematicT(now) < 0.62,
+      touchInteractLabel: touchInteract.label,
+      touchInteractEnabled: touchInteract.enabled,
+      touchInteractProgress: touchInteract.progress,
     });
   }
 
@@ -2955,6 +3163,16 @@ export class BattleCrabsEngine {
     if (now < this.hitstopUntil) dt *= 0.12;
     const timeSec = now / 1000;
 
+    // Touch FIRE held: repeat at weapon cooldown (only with ammo, so
+    // an empty chamber does not spam dry-clicks/feed reminders).
+    if (
+      this.touchFireHeld &&
+      this.selfState?.alive &&
+      !this.coconutAiming &&
+      (this.selfState.shotgunAmmo > 0 || this.selfState.ammo > 0)
+    ) {
+      this.performPrimaryAttack();
+    }
     this.updateLocalPlayer(dt, now);
     this.updateCamera(dt, timeSec, now);
     if (this.coconutAiming) this.updateCoconutTrajectory(now);
@@ -3005,10 +3223,13 @@ export class BattleCrabsEngine {
       this.callbacks.onSeagullThreat(
         true,
         screenAngle,
-        (this.selfState?.burrowRemainingMs ?? 0) > 0
+        (this.selfState?.burrowRemainingMs ?? 0) > 0,
+        // QTE timing estimated from snapshot gull height (no protocol
+        // change); PC ignores the extra argument.
+        seagullQteFromHeight(threatGull.targetY, this.py)
       );
     } else {
-      this.callbacks.onSeagullThreat(false, 0, false);
+      this.callbacks.onSeagullThreat(false, 0, false, null);
     }
 
     if (this.coconutVisual) {
@@ -3045,8 +3266,11 @@ export class BattleCrabsEngine {
       const dz = gz - camZ;
       const distSq = dx * dx + dz * dz;
       if (!isLocal) {
-        if (!crab.lodFar && distSq > 42 * 42) crab.setLodFar(true);
-        else if (crab.lodFar && distSq < 38 * 38) crab.setLodFar(false);
+        // Mobile quality tier pulls detail LOD in from 42u to 30u.
+        const lodFar = this.touchMode ? 30 : 42;
+        const lodNear = this.touchMode ? 26 : 38;
+        if (!crab.lodFar && distSq > lodFar * lodFar) crab.setLodFar(true);
+        else if (crab.lodFar && distSq < lodNear * lodNear) crab.setLodFar(false);
       }
       const groundY = getTerrainHeight(gx, gz);
       crab.update(dt, timeSec, groundY, isLocal);

@@ -183,13 +183,21 @@ const coconutChunkMat = createToonMaterial(0x6b4423);
 
 export class ParticleSystem {
   private readonly group = new THREE.Group();
+  // Mobile quality tier halves the particle/decal caps.
+  private maxParticles = MAX_PARTICLES;
+  private maxDecals = MAX_DECALS;
+
+  public setCapScale(scale: number): void {
+    this.maxParticles = Math.max(60, Math.round(MAX_PARTICLES * scale));
+    this.maxDecals = Math.max(20, Math.round(MAX_DECALS * scale));
+  }
   private particles: Particle[] = [];
   // Reused particle meshes (geometry/material swapped on checkout) so a
   // firefight does not allocate a Mesh per droplet.
   private meshPool: THREE.Mesh[] = [];
 
   private obtainMesh(geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh | null {
-    if (this.particles.length >= MAX_PARTICLES) return null;
+    if (this.particles.length >= this.maxParticles) return null;
     const mesh = this.meshPool.pop() ?? new THREE.Mesh(geo, mat);
     mesh.geometry = geo;
     mesh.material = mat;
@@ -201,7 +209,7 @@ export class ParticleSystem {
 
   private releaseMesh(mesh: THREE.Mesh): void {
     this.group.remove(mesh);
-    if (this.meshPool.length < MAX_PARTICLES) this.meshPool.push(mesh);
+    if (this.meshPool.length < this.maxParticles) this.meshPool.push(mesh);
   }
   private cloudSprites: CloudSprite[] = [];
   private shockwaves: Array<{ mesh: THREE.Mesh; life: number; maxLife: number; maxScale: number }> = [];
@@ -247,7 +255,8 @@ export class ParticleSystem {
   // fixed pool keeps NUM_POINT_LIGHTS constant forever.
   private readonly flashPool: THREE.PointLight[] = [];
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, capScale = 1) {
+    this.setCapScale(capScale);
     scene.add(this.group);
     for (let i = 0; i < 4; i++) {
       const light = new THREE.PointLight(0xffbe42, 0, 11);
@@ -817,7 +826,7 @@ export class ParticleSystem {
 
   private spawnSplatterDecal(x: number, z: number, scale: number, lifeSec = 9.0): void {
     if (getTerrainHeight(x, z) < -0.12) return; // no pools under water
-    while (this.decals.length >= MAX_DECALS) {
+    while (this.decals.length >= this.maxDecals) {
       const old = this.decals.shift();
       if (old) this.group.remove(old.mesh);
     }
@@ -903,7 +912,7 @@ export class ParticleSystem {
   /** Dark scorch mark where a coconut went off; fades over ~14s. */
   private spawnScorchDecal(x: number, z: number, radius: number): void {
     if (getTerrainHeight(x, z) < -0.12) return;
-    while (this.decals.length >= MAX_DECALS) {
+    while (this.decals.length >= this.maxDecals) {
       const old = this.decals.shift();
       if (old) this.group.remove(old.mesh);
     }

@@ -29,11 +29,17 @@ export interface WorldEnvironment {
   resize: () => void;
   /** Fog mutator: dense sea fog + shorter view distance. */
   setFoggy: (foggy: boolean) => void;
+  /** Mobile quality tier (also used by late hybrid touch reveal). */
+  setLowQuality: () => void;
   render: (dt: number, damage: number, aim: number) => void;
   setShadowFocus: (x: number, z: number, span: number) => void;
 }
 
-export function createWorldEnvironment(container: HTMLElement): WorldEnvironment {
+export function createWorldEnvironment(
+  container: HTMLElement,
+  options?: { lowQuality?: boolean }
+): WorldEnvironment {
+  const lowQuality = !!options?.lowQuality;
   const scene = new THREE.Scene();
   // Warm golden-hour coastal sea-mist fog for atmospheric depth!
   scene.fog = new THREE.FogExp2(0xd8ccb8, 0.0028);
@@ -46,11 +52,15 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
   );
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: false, // MSAA handled by the HDR post-processing buffer
+    // PC: MSAA handled by the HDR post-processing buffer. Mobile tier
+    // bypasses postfx entirely, so it takes cheap tile-GPU MSAA here.
+    antialias: lowQuality,
     powerPreference: 'high-performance',
   });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+  renderer.setPixelRatio(
+    Math.min(window.devicePixelRatio, lowQuality ? 1.25 : 1.5)
+  );
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -68,7 +78,7 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
   const sunLight = new THREE.DirectionalLight(0xffe1b5, 2.6);
   sunLight.position.copy(sunOffset);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(lowQuality ? 1024 : 2048, lowQuality ? 1024 : 2048);
   sunLight.shadow.camera.near = 10;
   sunLight.shadow.camera.far = 260;
   const shadowSpan = 88;
@@ -464,7 +474,7 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
-    postfx.setSize(window.innerWidth, window.innerHeight);
+    postfx?.setSize(window.innerWidth, window.innerHeight);
   };
 
   const setFoggy = (foggy: boolean): void => {
@@ -485,10 +495,25 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
   pmrem.dispose();
 
   // --- Cinematic post-processing (HDR bloom, ACES, grade, vignette, grain) ---
-  const postfx = new PostFX(renderer, scene, camera);
+  // Mobile tier never allocates the HDR composer/bloom buffers. (The
+  // engine render path already draws direct; this just avoids the
+  // allocation + MSAA render target on phones.)
+  const postfx = lowQuality ? null : new PostFX(renderer, scene, camera);
 
   const render = (dt: number, damage: number, aim: number) => {
-    postfx.render(dt, damage, aim);
+    if (postfx) postfx.render(dt, damage, aim);
+    else renderer.render(scene, camera);
+  };
+
+  const setLowQuality = (): void => {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+    if (sunLight.shadow.mapSize.x !== 1024) {
+      sunLight.shadow.mapSize.set(1024, 1024);
+      // Force shadow map reallocation at the smaller size.
+      sunLight.shadow.map?.dispose();
+      sunLight.shadow.map = null;
+    }
+    resize();
   };
 
   /**
@@ -511,5 +536,5 @@ export function createWorldEnvironment(container: HTMLElement): WorldEnvironment
     sunLight.target.updateMatrixWorld();
   };
 
-  return { scene, renderer, camera, update, resize, setFoggy, render, setShadowFocus };
+  return { scene, renderer, camera, update, resize, setFoggy, setLowQuality, render, setShadowFocus };
 }

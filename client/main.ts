@@ -2,6 +2,19 @@ import './style.css';
 import { HATS, SHELL_COLORS } from '../shared/constants';
 import { BattleCrabsEngine, type HudUpdateData } from './game/engine';
 import { randomCrabName } from './nameGenerator';
+import { TouchControls } from './touchControls';
+import { detectTouchMode } from './touchMath';
+
+// Mobile MVP: coarse-pointer auto-detect, ?touch=1/0 override.
+// Hybrid laptops start in mouse mode; touch UI reveals on the first
+// real touch if the primary pointer is coarse.
+const touchDetection = detectTouchMode(
+  window.location.search,
+  window.matchMedia('(pointer: coarse)').matches
+);
+let touchMode = touchDetection.touchMode;
+let touchControls: TouchControls | null = null;
+if (touchMode) document.body.classList.add('touch');
 
 const container = document.getElementById('game-container')!;
 const joinScreen = document.getElementById('join-screen')!;
@@ -230,7 +243,8 @@ const engine = new BattleCrabsEngine(container, {
     if (flashTimeout !== null) clearTimeout(flashTimeout);
     flashTimeout = window.setTimeout(() => damageFlash.classList.remove('active'), 90);
   },
-  onSeagullThreat: (active, angleRad, isBurrowed) => {
+  onSeagullThreat: (active, angleRad, isBurrowed, qte) => {
+    touchControls?.setSeagullQte(active ? (qte ?? null) : null, isBurrowed);
     seagullThreat.classList.toggle('hidden', !active || youDiedVisible);
     if (!active) return;
 
@@ -254,7 +268,9 @@ const engine = new BattleCrabsEngine(container, {
       seagullPrompt.innerHTML = 'SAFE UNDER SAND · Surfacing after seagull passes...';
     } else {
       seagullPrompt.className = 'seagull-prompt';
-      seagullPrompt.innerHTML = '⚠️ SEAGULL LOCKED ON · Burrow <b>[Q]</b> or roll <b>[V]</b> at the last instant!';
+      seagullPrompt.innerHTML = touchMode
+        ? '⚠️ SEAGULL LOCKED ON · BURROW or ROLL in the green!'
+        : '⚠️ SEAGULL LOCKED ON · Burrow <b>[Q]</b> or roll <b>[V]</b> at the last instant!';
     }
   },
   onToggleHelp: toggleHelp,
@@ -289,7 +305,57 @@ const engine = new BattleCrabsEngine(container, {
       karmaPopupTimeout = null;
     }, 1700);
   },
-});
+}, { touchMode });
+
+// ---- Touch layer wiring -------------------------------------------------
+function applyTouchCopy(): void {
+  document.body.classList.add('touch');
+  const tagline = document.querySelector('.tagline');
+  if (tagline) {
+    tagline.innerHTML =
+      'Blend in with 136 beach crabs. 5-minute rounds: top scorer is crowned <b>KING CRAB</b>. ' +
+      'Left thumb moves (gentle = blend in, push hard = sprint), right thumb drags to look, ' +
+      '<b>FIRE</b> shoots, hold <b>HIDE GUN</b> to bury it. Watch the sky: seagulls hunt the guilty — ' +
+      'BURROW, or ROLL in the green.';
+  }
+  const footer = document.querySelector('.join-footer');
+  if (footer) {
+    footer.innerHTML =
+      '<span><b>Stick</b> Move</span><span>·</span><span><b>Drag</b> Look</span><span>·</span>' +
+      '<span><b>FIRE</b> Shoot</span><span>·</span><span><b>ROLL</b> Dodge</span><span>·</span>' +
+      '<span><b>HOLD</b> Hide / Loot</span><span>·</span><span>Best in landscape</span>';
+  }
+  helpBtn.innerHTML = 'Controls';
+  const panelHeader = document.getElementById('leaderboard-header');
+  if (panelHeader) panelHeader.textContent = 'TOP 3';
+  const skip = document.querySelector('.cinematic-skip');
+  if (skip) skip.textContent = 'Tap to skip';
+  nicknameInput.removeAttribute('autofocus');
+  if (document.activeElement === nicknameInput) nicknameInput.blur();
+}
+
+function enableTouchUi(): void {
+  if (touchControls) return;
+  touchMode = true;
+  applyTouchCopy();
+  engine.setTouchMode(true);
+  touchControls = new TouchControls(engine);
+}
+
+if (touchMode) {
+  applyTouchCopy();
+  touchControls = new TouchControls(engine);
+} else if (!touchDetection.forced && navigator.maxTouchPoints > 0) {
+  // Hybrid device: mouse stays primary until a real touch on a
+  // coarse pointer reveals the touch layer.
+  window.addEventListener(
+    'touchstart',
+    () => {
+      if (window.matchMedia('(pointer: coarse)').matches) enableTouchUi();
+    },
+    { once: true, passive: true }
+  );
+}
 
 // ---- Dice: random funny crab name --------------------------------------
 let diceRollTimer: number | null = null;
@@ -324,8 +390,10 @@ diceBtn.addEventListener('click', () => {
     ticks++;
     if (ticks >= totalTicks) {
       settleDiceRoll();
-      nicknameInput.focus();
-      nicknameInput.select();
+      if (!touchMode) {
+        nicknameInput.focus();
+        nicknameInput.select();
+      }
       return;
     }
     nicknameInput.value = randomCrabName(knownPlayerNames);
@@ -356,7 +424,7 @@ joinForm.addEventListener('submit', (e) => {
   engine.joinGame(name, selectedShell, selectedHat);
   joinScreen.classList.add('hidden');
   hud.classList.remove('hidden');
-  engine.requestPointerLock();
+  if (!touchMode) engine.requestPointerLock();
 });
 
 muteBtn.addEventListener('click', (e) => {
@@ -389,6 +457,7 @@ function renderHud(data: HudUpdateData): void {
     lobbyStatusPill.textContent = `● Live · ${data.onlinePlayers} ${pWord} · ${data.npcCount} Crabs`;
   }
 
+  touchControls?.updateHud(data);
   if (!data.joined) return;
 
   // Cinematic join: letterbox + title only, every other HUD element
@@ -433,7 +502,7 @@ function renderHud(data: HudUpdateData): void {
   if (data.leaderboard.length === 0) {
     leaderboardList.innerHTML = `<div class="lb-row"><span>—</span><span class="lb-name">Empty</span><span>0</span></div>`;
   } else {
-    leaderboardList.innerHTML = data.leaderboard
+    leaderboardList.innerHTML = (touchMode ? data.leaderboard.slice(0, 3) : data.leaderboard)
       .map((entry, idx) => {
         const isMe = data.self?.id === entry.id;
         const rank = idx === 0 ? '👑' : `${idx + 1}`;
@@ -464,12 +533,18 @@ function renderHud(data: HudUpdateData): void {
   cookBadge.classList.toggle('hidden', !cooking);
   if (cooking) {
     const secs = Math.max(0, data.coconutCookRemainingMs / 1000);
-    cookBadge.textContent = `🥥 COOKING · ${secs.toFixed(1)}s · MOUSE AIMS · RELEASE [H] TO THROW`;
+    cookBadge.textContent = touchMode
+      ? `🥥 COOKING · ${secs.toFixed(1)}s · SLIDE TO AIM · RELEASE TO THROW`
+      : `🥥 COOKING · ${secs.toFixed(1)}s · MOUSE AIMS · RELEASE [H] TO THROW`;
     cookBadge.classList.toggle('urgent', secs <= 1);
   }
-  smokeCountEl.textContent = `💨 [G] ×${self.smokeBombs}`;
+  smokeCountEl.textContent = touchMode ? `💨 ×${self.smokeBombs}` : `💨 [G] ×${self.smokeBombs}`;
   smokeCountEl.classList.toggle('empty', self.smokeBombs <= 0);
-  coconutCountEl.textContent = cooking ? '🥥 COOKING…' : `🥥 [hold H] ×${self.coconuts}`;
+  coconutCountEl.textContent = cooking
+    ? '🥥 COOKING…'
+    : touchMode
+      ? `🥥 hold ×${self.coconuts}`
+      : `🥥 [hold H] ×${self.coconuts}`;
   coconutCountEl.classList.toggle('empty', self.coconuts <= 0 && !cooking);
   streakChip.classList.toggle('hidden', self.streak < 2);
   if (self.streak >= 2) streakChip.textContent = `🔥 ${self.streak} STREAK`;
@@ -605,31 +680,44 @@ function renderHud(data: HudUpdateData): void {
       buryBarFill.style.width = `${Math.round(prog * 100)}%`;
       const leftSec = Math.max(0, 3.0 * (1 - prog));
       buryTimer.textContent = `${leftSec.toFixed(1)}s`;
-      burySub.textContent = smoking
-        ? 'Keep holding [E] · Getting shot interrupts'
-        : 'Keep holding [E] · Locked in place';
+      burySub.textContent = touchMode
+        ? smoking
+          ? 'Keep holding · Getting shot interrupts'
+          : 'Keep holding · Locked in place'
+        : smoking
+          ? 'Keep holding [E] · Getting shot interrupts'
+          : 'Keep holding [E] · Locked in place';
     }
   }
 
   // Context prompt for rare Shotgun pickup, Treasure Box, or Empty Reload!
   if (self.alive && !showProgress && data.nearShotgun) {
     interactPrompt.className = 'interact-prompt shotgun-prompt';
-    interactPrompt.innerHTML = 'SHOTGUN · Press <b>[E]</b> to grab (Close-Range 1-Hit KO)';
+    interactPrompt.innerHTML = touchMode
+      ? 'SHOTGUN · Tap <b>GRAB SHOTGUN</b> (Close-Range 1-Hit KO)'
+      : 'SHOTGUN · Press <b>[E]</b> to grab (Close-Range 1-Hit KO)';
   } else if (self.alive && !showProgress && data.nearCoconut) {
     interactPrompt.className = 'interact-prompt shotgun-prompt';
-    interactPrompt.innerHTML =
-      self.coconuts >= 1
+    interactPrompt.innerHTML = touchMode
+      ? self.coconuts >= 1
+        ? '🥥 Already carrying a coconut bomb · hold <b>🥥</b>, slide to aim, release to throw'
+        : '🥥 COCONUT BOMB · Tap <b>GRAB 🥥</b> (hold 🥥 aims, 3s cook)'
+      : self.coconuts >= 1
         ? '🥥 Already carrying a coconut bomb · hold <b>[H]</b>, mouse aims, release to throw'
         : '🥥 COCONUT BOMB · Press <b>[E]</b> to grab (hold [H] aims, 3s cook)';
   } else if (self.alive && !showProgress && data.nearCigPack) {
     interactPrompt.className = 'interact-prompt smoke-prompt';
-    interactPrompt.innerHTML = '🚬 Hold <b>[E]</b> to smoke';
+    interactPrompt.innerHTML = touchMode ? '🚬 Hold <b>SMOKE</b>' : '🚬 Hold <b>[E]</b> to smoke';
   } else if (self.alive && !showProgress && data.nearAmmoBox) {
     interactPrompt.className = 'interact-prompt';
-    interactPrompt.innerHTML = 'TREASURE BOX · Hold <b>[E]</b> (3s) for +2 clips · +1 smoke bomb';
+    interactPrompt.innerHTML = touchMode
+      ? 'TREASURE BOX · Hold <b>LOOT</b> (3s) for +2 clips'
+      : 'TREASURE BOX · Hold <b>[E]</b> (3s) for +2 clips · +1 smoke bomb';
   } else if (self.alive && !showProgress && self.shotgunAmmo === 0 && self.ammo === 0 && self.clips > 0) {
     interactPrompt.className = 'interact-prompt';
-    interactPrompt.innerHTML = `CLIP EMPTY · Press <b>[R]</b> to reload (${self.clips} clips left)`;
+    interactPrompt.innerHTML = touchMode
+      ? `CLIP EMPTY · Tap <b>↻</b> to reload (${self.clips} clips left)`
+      : `CLIP EMPTY · Press <b>[R]</b> to reload (${self.clips} clips left)`;
   } else {
     interactPrompt.className = 'interact-prompt hidden';
   }
@@ -640,13 +728,17 @@ function renderHud(data: HudUpdateData): void {
     if (self.inCover === 'plant') {
       coverBadge.textContent = data.crouchedInCover
         ? '🌿 HIDDEN IN PLANT COVER · 2× HEAL'
-        : '🌿 IN PLANT COVER · Press [C] to crouch';
+        : touchMode
+          ? '🌿 IN PLANT COVER'
+          : '🌿 IN PLANT COVER · Press [C] to crouch';
     } else if (self.inCover === 'rock') {
       coverBadge.textContent = data.crouchedInCover
         ? '🪨 CROUCHED BEHIND ROCK COVER · 2× HEAL'
-        : '🪨 ROCK COVER · Press [C] to duck low';
+        : touchMode
+          ? '🪨 ROCK COVER'
+          : '🪨 ROCK COVER · Press [C] to duck low';
     } else {
-      coverBadge.textContent = 'CROUCHED · Press [C] to stand';
+      coverBadge.textContent = touchMode ? 'CROUCHED' : 'CROUCHED · Press [C] to stand';
     }
   } else {
     coverBadge.classList.add('hidden');
@@ -661,7 +753,9 @@ function renderHud(data: HudUpdateData): void {
   exposedWarning.classList.toggle('hidden', !firearmExposed);
   if (firearmExposed) {
     const label = self.weapon === 'shotgun' ? 'SHOTGUN' : 'PISTOL';
-    exposedWarning.innerHTML = `${label} EXPOSED · Hold <b>[E]</b> (3s) to hide`;
+    exposedWarning.innerHTML = touchMode
+      ? `${label} EXPOSED · Hold <b>HIDE GUN</b> (3s)`
+      : `${label} EXPOSED · Hold <b>[E]</b> (3s) to hide`;
   }
 
   // FPS Weapon Pill with Weapon Silhouette, Bullet/Shell Icons, and Clip Icon + Count!

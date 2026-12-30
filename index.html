@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>BattleCrabs — Sunny Island Crab Stealth Arena</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -13,6 +13,13 @@
   </head>
   <body>
     <div id="game-container"></div>
+
+    <!-- Mobile: landscape only (iPhone Safari has no orientation lock) -->
+    <div id="rotate-overlay" class="rotate-overlay" aria-live="polite">
+      <div class="rotate-icon">🦀</div>
+      <div class="rotate-title">Rotate your phone</div>
+      <div class="rotate-sub">BattleCrabs is played in landscape, two thumbs.</div>
+    </div>
 
     <!-- CALL OF DUTY STYLE LOW-HEALTH BLOOD & DIZZY OVERLAY -->
     <div id="blood-overlay" class="blood-overlay">
@@ -132,7 +139,7 @@
 
       <!-- Top Right: Minimal Leaderboard -->
       <div class="leaderboard-panel">
-        <div class="panel-header">LEADERBOARD</div>
+        <div class="panel-header" id="leaderboard-header">LEADERBOARD</div>
         <div id="leaderboard-list" class="leaderboard-list"></div>
       </div>
 
@@ -230,6 +237,19 @@
           <div class="help-header">
             <span>KEYBINDINGS</span>
             <button id="help-close-btn" class="help-close">✕</button>
+          </div>
+          <div class="touch-help">
+            <div class="help-row"><kbd>Left stick</kbd><span>Move — gentle push blends in, mid walks, edge sprints</span></div>
+            <div class="help-row"><kbd>Drag right</kbd><span>Look / aim camera</span></div>
+            <div class="help-row"><kbd>FIRE</kbd><span>Shoot (hold to keep firing, slide to fine-aim) · knife when empty</span></div>
+            <div class="help-row"><kbd>ADS</kbd><span>Toggle zoom aim</span></div>
+            <div class="help-row"><kbd>ROLL</kbd><span>Dodge-roll (tap in the green to dodge a seagull!)</span></div>
+            <div class="help-row"><kbd>BURROW</kbd><span>Hide under sand — sure seagull escape</span></div>
+            <div class="help-row"><kbd>HOLD button</kbd><span>Hide gun / loot / smoke (keep holding, 3s)</span></div>
+            <div class="help-row"><kbd>↻</kbd><span>Reload (triple-tap by the wreck… something happens)</span></div>
+            <div class="help-row"><kbd>🥥</kbd><span>While carrying: hold, slide to aim the target, release to throw. 3s cook!</span></div>
+            <div class="help-row"><kbd>🌋 Volcano</kbd><span>Red marker = lava impact zone. Direct hit = death. Run, roll, or BURROW!</span></div>
+            <div class="help-row"><kbd>👑 Rounds</kbd><span>5-minute rounds · final minute = double points · top scorer is KING CRAB</span></div>
           </div>
           <div class="help-grid">
             <div class="help-row"><kbd>W A S D</kbd><span>Move — sideways scuttle is fastest, backpedal slowest (hold <kbd>Alt</kbd> for NPC stroll)</span></div>
