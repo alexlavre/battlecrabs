@@ -132,8 +132,6 @@ interface PlayerEntity {
   // Meme egg pack state.
   konamiShades: boolean; // pixel sunglasses until death
   konamiUsedRound: number; // round number Konami was last redeemed
-  respects: number; // [F] respects paid this round
-  saluteUntil: number;
   danceUntil: number; // taunt-dance during Crab Rave
   sitUntil: number; // golden toilet sit
   toiletPending: boolean; // claimed the throne, flush not yet paid
@@ -385,10 +383,6 @@ export class GameServer {
         Math.random() *
           (GAME_CONSTANTS.VOLCANO_FIRST_MAX_MS - GAME_CONSTANTS.VOLCANO_FIRST_MIN_MS));
   // Meme egg pack state.
-  private corpses: Array<{
-    id: string; x: number; y: number; z: number;
-    until: number; respectedBy: Set<string>;
-  }> = [];
   private raveUntil = 0;
   private raveCooldownUntil = 0;
   private toiletClaimed = false; // once per round, globally
@@ -639,8 +633,6 @@ export class GameServer {
       spawnProtectionUntil: 0,
       konamiShades: false,
       konamiUsedRound: 0,
-      respects: 0,
-      saluteUntil: 0,
       danceUntil: 0,
       sitUntil: 0,
       toiletPending: false,
@@ -845,8 +837,6 @@ export class GameServer {
 
         if (now < player.danceUntil && now < this.raveUntil) {
           player.state = 'dance'; // taunt-dancing through the rave
-        } else if (now < player.saluteUntil) {
-          player.state = 'salute'; // paying respects, hold the pose
         } else if (inCinematic && msg.state === 'parachuting') {
           player.state = 'parachuting';
         } else if (player.emoteType === 'dig' && now < player.emoteUntil) {
@@ -1075,33 +1065,6 @@ export class GameServer {
         break;
       }
 
-      case 'respects': {
-        // Meme egg: [F] by a recent corpse. Once per corpse per player.
-        if (!player.joined || !player.alive || this.isChanneling(player)) return;
-        if (now < player.saluteUntil) return;
-        this.corpses = this.corpses.filter((c) => now < c.until);
-        const corpse = this.corpses
-          .filter((c) => !c.respectedBy.has(player.id))
-          .sort((a, b) =>
-            Math.hypot(player.x - a.x, player.z - a.z) -
-            Math.hypot(player.x - b.x, player.z - b.z))[0];
-        if (!corpse) return;
-        if (Math.hypot(player.x - corpse.x, player.z - corpse.z) > GAME_CONSTANTS.RESPECTS_RANGE) return;
-        corpse.respectedBy.add(player.id);
-        player.respects += 1;
-        player.saluteUntil = now + GAME_CONSTANTS.RESPECTS_SALUTE_MS;
-        player.state = 'salute';
-        player.rotY = Math.atan2(corpse.x - player.x, corpse.z - player.z);
-        player.chatText = 'F';
-        player.chatUntil = now + 1800;
-        this.pendingEvents.push({
-          type: 'respects', crabId: player.id, name: player.name,
-          x: round2(player.x), y: round2(player.y), z: round2(player.z),
-          total: player.respects,
-        });
-        break;
-      }
-
       case 'toilet_sit': {
         // Meme egg: the golden toilet by the wreck. First sitter per
         // round wins; dying mid-sit releases the throne.
@@ -1278,7 +1241,6 @@ export class GameServer {
     player.karma = 0; // death/round cleanses karma and the devil form
     player.isDevil = false;
     player.konamiShades = false; // sunglasses drop with the crab
-    player.saluteUntil = 0;
     player.sitUntil = 0;
     player.toiletPending = false;
     player.prevX = pos.x;
@@ -1473,21 +1435,10 @@ export class GameServer {
     }
   }
 
-  /** Remember a death spot so [F] respects can find the shell. */
-  private noteCorpse(x: number, y: number, z: number, now: number): void {
-    this.corpses.push({
-      id: 'corpse_' + Math.random().toString(36).slice(2, 8),
-      x, y, z,
-      until: now + GAME_CONSTANTS.CORPSE_TTL_MS,
-      respectedBy: new Set(),
-    });
-    if (this.corpses.length > 40) this.corpses.splice(0, this.corpses.length - 40);
-  }
-
   /**
    * Credit a player-caused NPC kill: normal award, or the Monday
    * coffee crab special case (0 points, no streak, -2 karma = instant
-   * devil). Also notes the corpse for [F] respects either way.
+   * devil).
    */
   private creditNpcKill(
     killer: PlayerEntity,
@@ -1495,7 +1446,6 @@ export class GameServer {
     headshot: boolean,
     now: number
   ): { points: number; streak: number } {
-    this.noteCorpse(npc.x, npc.y, npc.z, now);
     if (npc.coffee) {
       this.applyKarma(killer, GAME_CONSTANTS.COFFEE_KARMA, npc.x, npc.y, npc.z, 'coffee');
       return { points: 0, streak: killer.streak };
@@ -2681,14 +2631,12 @@ export class GameServer {
       victim.isDevil = false;
       victim.karma = 0;
       victim.konamiShades = false;
-      victim.saluteUntil = 0;
       if (victim.toiletPending) {
         // Died on the throne before the flush: throne is free again.
         victim.toiletPending = false;
         victim.sitUntil = 0;
         this.toiletClaimed = false;
       }
-      this.noteCorpse(victim.x, victim.y, victim.z, now);
       const award = killerPlayer
         ? this.awardKill(
             killerPlayer, true, false, !!headshot, victim.x, victim.z, now,
@@ -2825,8 +2773,7 @@ export class GameServer {
           } else {
             const killed = this.npcManager.killNpc(g.targetId, now);
             if (killed) {
-              this.noteCorpse(killed.x, killed.y, killed.z, now);
-              this.pendingEvents.push({
+                this.pendingEvents.push({
                 type: 'kill',
                 victimId: killed.id,
                 victimIsPlayer: false,
@@ -3030,10 +2977,9 @@ export class GameServer {
     if (!this.mutatorLocked) this.mutator = dailyMutator();
     this.roundNumber += 1;
     this.roundPhase = 'playing';
-    // Meme eggs reset per round: throne free, respects zeroed,
-    // coffee crab clocks back in, corpses cleared, rave over.
+    // Meme eggs reset per round: throne free, coffee crab clocks
+    // back in, rave over.
     this.toiletClaimed = false;
-    this.corpses = [];
     this.raveUntil = 0;
     this.npcManager.setRaving(false, now);
     this.npcManager.resetCoffeeCrab(now);
@@ -3044,7 +2990,6 @@ export class GameServer {
       player.score = 0;
       player.playerKills = 0;
       player.npcKills = 0;
-      player.respects = 0;
       player.scoreReachedAt = now;
       player.streak = 0;
       player.headshotStreak = 0;
@@ -3075,7 +3020,7 @@ export class GameServer {
     return players.map((pl) => ({
       id: pl.id, name: pl.name, playerKills: pl.playerKills,
       npcKills: pl.npcKills, score: pl.score, alive: pl.alive,
-      respects: pl.respects, crabClass: pl.crabClass,
+      crabClass: pl.crabClass,
     }));
   }
 
@@ -3379,7 +3324,6 @@ export class GameServer {
       });
       if (res.killed) {
         const golden = !!res.npc.golden;
-        this.noteCorpse(res.npc.x, res.npc.y, res.npc.z, now);
         this.pendingEvents.push({
           type: 'kill', victimId: res.npc.id, victimIsPlayer: false,
           victimName: res.npc.coffee ? 'Monday Crab' : undefined,
@@ -3716,7 +3660,7 @@ export class GameServer {
 
     // Leaderboard only re-sent when it actually changes (kills/joins/deaths).
     const leaderboardWire: LeaderboardWire[] = this.getLeaderboard().map((e) => [
-      e.id, e.name, e.playerKills, e.npcKills, e.score, e.alive ? 1 : 0, e.respects,
+      e.id, e.name, e.playerKills, e.npcKills, e.score, e.alive ? 1 : 0,
       crabClassIndex(e.crabClass ?? 'assassin'),
     ]);
     const leaderboardJson = JSON.stringify(leaderboardWire);
@@ -3858,7 +3802,6 @@ export class GameServer {
                 ? Math.max(0, GAME_CONSTANTS.COCONUT_COOK_MS - (now - player.coconutCookStartedAt))
                 : 0,
             spawnProtectionMs: Math.max(0, player.spawnProtectionUntil - now),
-            respects: player.respects,
           }
         : undefined;
 
@@ -3945,7 +3888,7 @@ export class GameServer {
         npcKills: p.npcKills,
         score: p.score,
         alive: p.alive,
-        respects: p.respects,
+        crabClass: p.crabClass,
       });
     }
     entries.sort(

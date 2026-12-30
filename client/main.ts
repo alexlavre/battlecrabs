@@ -321,7 +321,7 @@ const engine = new BattleCrabsEngine(container, {
       ? standings
           .map(
             (e, i) =>
-              `<div class="standings-row"><span>${medals[i] ?? ''}</span><span class="standings-name">${escapeHtml(e.name)}</span><span>${e.score} pts · ${e.playerKills}K${e.respects ? ` · 🫡${e.respects}` : ''}</span></div>`
+              `<div class="standings-row"><span>${medals[i] ?? ''}</span><span class="standings-name">${escapeHtml(e.name)}</span><span>${e.score} pts · ${e.playerKills}K</span></div>`
           )
           .join('')
       : '<div class="standings-row"><span>No players scored.</span></div>';
@@ -616,7 +616,7 @@ function renderHud(data: HudUpdateData): void {
         const isMe = data.self?.id === entry.id;
         const rank = idx === 0 ? '👑' : `${idx + 1}`;
         return `
-          <div class="lb-row ${isMe ? 'me' : ''}" title="${entry.respects ? `🫡 ${entry.respects} respects paid` : ''}">
+          <div class="lb-row ${isMe ? 'me' : ''}">
             <span>${rank}</span>
             <span class="lb-name">${CRAB_CLASSES.find((c) => c.id === entry.crabClass)?.icon ?? ''} ${escapeHtml(entry.name)}${data.voiceSpeakingIds.includes(entry.id) ? ' 🎙️' : ''}</span>
             <span class="lb-score">${entry.score}</span>

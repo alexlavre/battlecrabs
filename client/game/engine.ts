@@ -282,7 +282,6 @@ export class BattleCrabsEngine {
   // Meme egg pack (client side; server validates everything).
   private konamiProgress = 0;
   private rPressTimes: number[] = [];
-  private corpseSpots: Array<{ x: number; z: number; until: number }> = [];
   private memeState: MemeSnapshot = { raveEndsInMs: 0, toiletAvailable: true };
   private lastRaveFxAt = 0;
   private raveFxColorIdx = 0;
@@ -441,7 +440,7 @@ export class BattleCrabsEngine {
       this.coconutTargetZ = clamped.z;
       return;
     }
-    const scopeTighten = this.isScoping ? 0.85 : 0.46;
+    const scopeTighten = this.isScoping ? 0.68 : 0.46; // matches gentler 22° scope FOV
     const sensitivity = 0.0032 * (1 - this.aimFactor * scopeTighten) * scale;
     this.camYaw -= dx * sensitivity;
     // Full sky-to-ground vertical look (-1.22 rad = high into the sky, +1.22 rad = down at the sand)
@@ -698,13 +697,7 @@ export class BattleCrabsEngine {
       this.crouchCover = !this.crouchCover;
       this.emitHud();
     } else if (e.code === 'KeyF') {
-      // Meme egg: [F] by a fresh corpse pays respects instead of
-      // knifing. Everywhere else [F] is still the knife.
-      if (!e.repeat && this.nearCorpseSpot()) {
-        this.network.send({ type: 'respects' });
-      } else {
-        this.performKnifeAttack();
-      }
+      this.performKnifeAttack();
     } else if (e.code === 'KeyT') {
       this.network.send({ type: 'emote', emote: 'talk' });
     } else if (!e.repeat && e.code === 'KeyG') {
@@ -1069,14 +1062,6 @@ export class BattleCrabsEngine {
       this.sound.playCookTick(Math.min(1, ratio));
       this.nextCookTickAt = now + (430 - Math.min(1, ratio) * 310);
     }
-  }
-
-  private nearCorpseSpot(): boolean {
-    const nowMs = performance.now();
-    this.corpseSpots = this.corpseSpots.filter((c) => nowMs < c.until);
-    return this.corpseSpots.some(
-      (c) => Math.hypot(this.px - c.x, this.pz - c.z) <= GAME_CONSTANTS.RESPECTS_RANGE
-    );
   }
 
   private nearGoldenToilet(): boolean {
@@ -1651,7 +1636,6 @@ export class BattleCrabsEngine {
         snap.state === 'parachuting' ||
         snap.state === 'dig' ||
         snap.state === 'talk' ||
-        snap.state === 'salute' ||
         snap.state === 'sit' ||
         snap.state === 'dance'
       ) {
@@ -2205,12 +2189,6 @@ export class BattleCrabsEngine {
           }
           break;
         }
-        // Remember the shell spot: [F] pays respects here for 30s.
-        this.corpseSpots.push({
-          x: ev.x, z: ev.z,
-          until: performance.now() + GAME_CONSTANTS.CORPSE_TTL_MS,
-        });
-        if (this.corpseSpots.length > 40) this.corpseSpots.shift();
         this.particles.spawnCrabRagdoll(
           ev.x,
           ev.y,
@@ -2667,22 +2645,6 @@ export class BattleCrabsEngine {
           'victory'
         );
         this.callbacks.onFeedEvent(`🦀 ${ev.name} started a CRAB RAVE at the wreck!`, 'player');
-        break;
-      }
-
-      case 'respects': {
-        const d = distToPlayer(ev.x, ev.z);
-        if (d < 40) this.sound.playSadTrombone(Math.max(0.15, 1 - d / 40));
-        const crab = this.crabs.get(ev.crabId);
-        crab?.setChatText('F');
-        if (ev.crabId === this.playerId) {
-          this.callbacks.onFeedEvent(
-            `🫡 Respects paid. (${ev.total} this round)`,
-            'info'
-          );
-        } else if (d < 30) {
-          this.callbacks.onFeedEvent(`🫡 ${ev.name} paid respects. F.`, 'info');
-        }
         break;
       }
 
@@ -3230,7 +3192,8 @@ export class BattleCrabsEngine {
       ((this.isSprinting ? 1 : 0) - this.sprintFovBlend) * Math.min(1, dt * 6);
     const sprintFov = this.sprintFovBlend * GAME_CONSTANTS.SPRINT_FOV_KICK_DEG;
     // Cigarette focus: slightly deeper ADS zoom while buffed.
-    // Scout scope: Battlefield-style magnification to ~12° FOV.
+    // Scout scope: moderate magnification to ~22° FOV; the overlay
+    // blurs the periphery instead of blacking it out (see style.css).
     const aimZoomFov = this.isScoping
       ? -(56 - GAME_CONSTANTS.SNIPER_SCOPE_FOV) * this.aimFactor
       : -(20.0 + (this.smokeBuffed ? GAME_CONSTANTS.SMOKE_FOCUS_ADS_FOV_BONUS : 0)) * this.aimFactor;
@@ -3256,7 +3219,7 @@ export class BattleCrabsEngine {
     // Scope breath sway (hold Shift while scoped to steady it).
     const breathHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
     const swayAmp = this.isScoping && !this.reducedMotion
-      ? (breathHeld ? 0.0006 : this.crouchCover ? 0.0016 : 0.0032) * this.aimFactor
+      ? (breathHeld ? 0.0003 : this.crouchCover ? 0.0008 : 0.0016) * this.aimFactor
       : 0;
     const swayYaw = Math.sin(timeSec * 1.35) * swayAmp;
     const swayPitch = Math.cos(timeSec * 1.05) * swayAmp * 0.8;

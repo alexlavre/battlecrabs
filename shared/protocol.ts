@@ -18,7 +18,6 @@ export type CrabActionState =
   | 'knife_slash'
   | 'parachuting'
   | 'dance'
-  | 'salute'
   | 'sit'
   | 'dead';
 
@@ -53,7 +52,7 @@ export type HitZone = 'head' | 'body' | 'limb';
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
   'idle', 'walk', 'panic', 'jump', 'roll', 'cover', 'dig', 'talk', 'wade',
-  'bury_gun', 'loot_box', 'smoking', 'burrowed', 'knife_slash', 'parachuting', 'dance', 'salute', 'sit', 'dead',
+  'bury_gun', 'loot_box', 'smoking', 'burrowed', 'knife_slash', 'parachuting', 'dance', 'sit', 'dead',
 ];
 export const WEAPON_STATE_ORDER: WeaponVisualState[] = [
   'hidden', 'pistol', 'shotgun', 'knife', 'sniper', 'm16', 'silenced',
@@ -70,8 +69,8 @@ export type CigarettePackWire = [string, number, number, number, number, number]
 export type SeagullWire = [string, number, number, number, number, number, number, string, number, number];
 // [id, x, y, z, rotY]
 export type AmmoBoxWire = [string, number, number, number, number];
-// [id, name, playerKills, npcKills, score, alive(0|1), respects]
-export type LeaderboardWire = [string, string, number, number, number, number, number?, number?];
+// [id, name, playerKills, npcKills, score, alive(0|1), crabClassIdx]
+export type LeaderboardWire = [string, string, number, number, number, number, number?];
 // Meme-egg snapshot state: [raveEndsInMs, goldenToiletAvailable(0|1)]
 export type MemeWire = [number, number];
 // [id, kindIdx(0=smoke bomb,1=coconut), x, y, z] — airborne/landed throwables
@@ -168,8 +167,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
   const leaderboard: LeaderboardEntry[] | undefined = raw.leaderboard
     ? (raw.leaderboard as LeaderboardWire[]).map((e) => ({
         id: e[0], name: e[1], playerKills: e[2], npcKills: e[3], score: e[4], alive: e[5] === 1,
-        respects: e[6] ?? 0,
-        crabClass: CRAB_CLASSES[e[7] ?? 2]?.id ?? 'assassin',
+        crabClass: CRAB_CLASSES[e[6] ?? 2]?.id ?? 'assassin',
       }))
     : undefined;
   const projectiles: ProjectileSnapshot[] = ((raw.projectiles ?? []) as ProjectileWire[]).map(
@@ -291,8 +289,6 @@ export interface LeaderboardEntry {
   npcKills: number;
   score: number;
   alive: boolean;
-  /** [F] respects paid this round (podium bragging rights). */
-  respects: number;
   crabClass?: CrabClassId;
 }
 
@@ -431,8 +427,6 @@ export interface SelfPlayerState {
   coconutCookMs: number;
   /** Cinematic-join spawn protection left; >0 = cannot be damaged. */
   spawnProtectionMs: number;
-  /** [F] respects paid this round. */
-  respects: number;
 }
 
 export interface ShotEvent {
@@ -781,15 +775,6 @@ export interface RaveStartEvent {
   durationMs: number;
 }
 
-export interface RespectsEvent {
-  type: 'respects';
-  crabId: string;
-  name: string;
-  x: number; y: number; z: number;
-  /** Paying player's respects total this round. */
-  total: number;
-}
-
 export interface RoyalFlushEvent {
   type: 'royal_flush';
   crabId: string;
@@ -832,7 +817,6 @@ export type GameEffectEvent =
   | VolcanoImpactEvent
   | KonamiEvent
   | RaveStartEvent
-  | RespectsEvent
   | RoyalFlushEvent;
 
 // ---- Proximity voice chat (WebRTC peer mesh) ---------------------------
@@ -1010,11 +994,6 @@ export type ClientMessage =
       // [R] pressed three times quickly; server validates wreck
       // proximity + global cooldown before starting the Crab Rave.
       type: 'rave_attempt';
-    }
-  | {
-      // [F] near a recent corpse: pay respects. Server validates the
-      // corpse spot, range, and once-per-corpse-per-player.
-      type: 'respects';
     }
   | {
       // [E] at the golden toilet: sit for the Royal Flush. Server

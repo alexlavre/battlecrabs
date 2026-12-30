@@ -1416,34 +1416,6 @@ export class SoundManager {
     this.raveNodes = null;
   }
 
-  /** Press F: sad trombone wah-wah-wah-waaah. */
-  public playSadTrombone(volume = 1): void {
-    if (this.muted || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    const notes: Array<[number, number, number]> = [
-      // [freq, startOffset, dur]
-      [233.08, 0, 0.34], [220, 0.36, 0.34], [207.65, 0.72, 0.34], [196, 1.08, 0.95],
-    ];
-    for (const [f, off, dur] of notes) {
-      const osc = this.ctx.createOscillator();
-      const g = this.ctx.createGain();
-      const filter = this.ctx.createBiquadFilter();
-      osc.type = 'sawtooth';
-      // The wah: pitch sags at the end of each note.
-      osc.frequency.setValueAtTime(f, now + off);
-      osc.frequency.setValueAtTime(f, now + off + dur * 0.55);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.94, now + off + dur);
-      filter.type = 'lowpass';
-      filter.frequency.value = 900;
-      g.gain.setValueAtTime(0.0001, now + off);
-      g.gain.exponentialRampToValueAtTime(0.16 * volume, now + off + 0.06);
-      g.gain.setValueAtTime(0.16 * volume, now + off + dur - 0.08);
-      g.gain.exponentialRampToValueAtTime(0.001, now + off + dur);
-      osc.connect(filter); filter.connect(g); g.connect(this.ctx.destination);
-      osc.start(now + off); osc.stop(now + off + dur + 0.05);
-    }
-  }
-
   /** Golden toilet flush: noise whoosh + bubbling glug + sparkle. */
   public playRoyalFlush(volume = 1): void {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;

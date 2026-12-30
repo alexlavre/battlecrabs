@@ -1277,13 +1277,6 @@ export class CrabVisual {
         this.rightClaw.rotation.x = -1.5 - Math.sin(beat * 2) * 0.4;
         this.leftClaw.rotation.z = -0.4;
         this.rightClaw.rotation.z = 0.4;
-      } else if (this.state === 'salute') {
-        // Press F: right claw to the eyestalk, solemn bow.
-        this.bodyPivot.position.y = 0.5;
-        this.bodyPivot.rotation.x = 0.22;
-        this.rightClaw.rotation.x = -1.35;
-        this.rightClaw.rotation.y = -0.55;
-        this.leftClaw.rotation.x = 0.15;
       } else if (this.state === 'sit') {
         // Golden throne: seated low, claws resting, regal sway.
         this.bodyPivot.position.y = 0.34;
