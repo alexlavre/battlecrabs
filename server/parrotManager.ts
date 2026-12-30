@@ -24,6 +24,8 @@ export interface ParrotPlayerView {
   z: number;
   alive: boolean;
   gunExposed: boolean;
+  /** Per-player detect radius (silenced assassin is much smaller). */
+  detectRadius?: number;
 }
 
 type ParrotState = 'perched' | 'flying' | 'mobbing' | 'dead';
@@ -185,7 +187,6 @@ export class ParrotManager {
     losBlocked: (x1: number, z1: number, x2: number, z2: number) => boolean,
     events: GameEffectEvent[]
   ): void {
-    const detectSq = GAME_CONSTANTS.PARROT_DETECT_RADIUS ** 2;
 
     for (const parrot of this.parrots) {
       if (parrot.state === 'dead') {
@@ -199,7 +200,8 @@ export class ParrotManager {
           if (!player.alive || !player.gunExposed) continue;
           const dx = player.x - parrot.x;
           const dz = player.z - parrot.z;
-          if (dx * dx + dz * dz > detectSq) continue;
+          const r = player.detectRadius ?? GAME_CONSTANTS.PARROT_DETECT_RADIUS;
+          if (dx * dx + dz * dz > r * r) continue;
           if (losBlocked(parrot.x, parrot.z, player.x, player.z)) continue;
           parrot.state = 'mobbing';
           parrot.targetPlayerId = player.id;

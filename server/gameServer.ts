@@ -1,6 +1,6 @@
 import type { WebSocket } from 'ws';
-import { GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, coconutDamage, coconutLandedFuseMs, volcanoDamage, pickCrabLine, solveTargetedThrow, throwOriginVelocity } from '../shared/constants.js';
-import type { MutatorId } from '../shared/constants.js';
+import { CRAB_CLASSES, GAME_CONSTANTS, HATS, MUTATORS, SHELL_COLORS, TAUNTS, applyArmor, classAmmoBoxClips, classCooldownMs, classInitialClips, classMagSize, classReloadMs, classSpeedMultiplier, coconutDamage, coconutLandedFuseMs, crabClassIndex, sanitizeCrabClass, volcanoDamage, pickCrabLine, solveTargetedThrow, throwOriginVelocity } from '../shared/constants.js';
+import type { CrabClassId, MutatorId } from '../shared/constants.js';
 import { ANIMAL_NAMES, crabStateIndex, weaponStateIndex } from '../shared/protocol.js';
 import type {
   AmmoBoxWire,
@@ -25,6 +25,7 @@ import type {
   VoiceIceServer,
   ServerMessage,
   ShotgunPickupSnapshot,
+  SupplyDropSnapshot,
   WeaponVisualState,
 } from '../shared/protocol.js';
 import {
@@ -63,6 +64,11 @@ interface PlayerEntity {
   clips: number;
   reloadStartAt: number | null;
   shotgunAmmo: number;
+  // Classes + armor + supply drop.
+  crabClass: CrabClassId;
+  armor: number;
+  supplyStartAt: number | null;
+  m16Bloom: number;
 
   lastShotAt: number;
   lastKnifeAt: number;
@@ -256,9 +262,16 @@ function round2(n: number): number {
  * Seagull strike damage: full HP -> left at SEAGULL_HP_REMAINING_PERCENT
  * of max (100 -> 10); anything below full HP -> lethal.
  */
-export function seagullStrikeDamage(hp: number, maxHp: number): number {
+export function seagullStrikeDamage(hp: number, maxHp: number, armor = 0): number {
+  // Armor absorbs the strike like any other damage: full HP + 50 armor
+  // is left at 60 HP (90 damage, 50 soaked); wounded but armored is
+  // left at 10 HP instead of dying. Unarmored rules unchanged.
+  const remaining = (maxHp * GAME_CONSTANTS.SEAGULL_HP_REMAINING_PERCENT) / 100;
   if (hp >= maxHp) {
-    return Math.round(hp - (maxHp * GAME_CONSTANTS.SEAGULL_HP_REMAINING_PERCENT) / 100);
+    return Math.max(0, Math.round(hp - remaining));
+  }
+  if (armor > 0) {
+    return Math.max(0, Math.round(armor + hp - remaining));
   }
   return Math.ceil(hp);
 }
@@ -350,6 +363,14 @@ export class GameServer {
   private pendingKraken: { playerId: string; strikeAt: number; x: number; z: number } | null = null;
   private lastKrakenAt = 0;
   private finalMinuteAnnouncedRound = 0;
+  // Supply drop: once per round (see updateSupplyDrop).
+  private supplyDrop: {
+    x: number; y: number; z: number; groundY: number;
+    state: 'falling' | 'landed' | 'claimed';
+    spawnedAt: number; claimerId: string | null; claimerName: string;
+  } | null = null;
+  private supplyDropAt = 0; // scheduled spawn time this round
+  private supplyDroppedRound = 0;
   private goldenNpcId: string | null = null;
   private goldenUntil = 0;
   private nextGoldenAt = Date.now() + envMs('GOLDEN_INTERVAL_MS', 90000);
@@ -389,6 +410,7 @@ export class GameServer {
     this.initAmmoBoxes();
     this.spawnShotgunPickup();
     this.spawnCoconutPickup();
+    this.scheduleSupplyDrop(Date.now());
     this.warmUpShotPaths();
     this.startLoop();
   }
@@ -428,6 +450,7 @@ export class GameServer {
       score: 0, scoreReachedAt: 0, playerKills: 0, npcKills: 0,
       streak: 0, streakExpiresAt: 0, headshotStreak: 0,
       karma: 0, isDevil: false,
+      crabClass: 'assassin', armor: 0, supplyStartAt: null, m16Bloom: 0, hp: 100, maxHp: 100,
       emptyPistolHideAt: 0,
     } as unknown as PlayerEntity;
     const now = Date.now();
@@ -564,6 +587,10 @@ export class GameServer {
       clips: GAME_CONSTANTS.PISTOL_INITIAL_CLIPS,
       reloadStartAt: null,
       shotgunAmmo: 0,
+      crabClass: 'assassin',
+      armor: 0,
+      supplyStartAt: null,
+      m16Bloom: 0,
       lastShotAt: 0,
       lastKnifeAt: 0,
       knifeVisibleUntil: 0,
@@ -634,7 +661,7 @@ export class GameServer {
     this.send(ws, {
       type: 'lobby_info',
       onlinePlayers: this.getJoinedPlayerCount(),
-      npcCount: GAME_CONSTANTS.NPC_COUNT + 1, // + Monday coffee crab
+      npcCount: GAME_CONSTANTS.NPC_TOTAL_COUNT, // 24 regular + coffee (golden transforms one)
       leaderboard: this.getLeaderboard(),
     });
 
@@ -678,6 +705,7 @@ export class GameServer {
         // server only sanitizes the enums into range.
         player.shellIdx = clampIdx(msg.shellIdx, SHELL_COLORS.length);
         player.hatIdx = clampIdx(msg.hatIdx, HATS.length);
+        player.crabClass = sanitizeCrabClass(msg.crabClass);
         // ?mutator= testing override: first joiner wins if no env is set.
         if (!this.mutatorLocked && msg.mutator && MUTATORS.some((m) => m.id === msg.mutator)) {
           this.mutator = msg.mutator as MutatorId;
@@ -687,6 +715,7 @@ export class GameServer {
         if (wasEmpty && this.roundPhase === 'playing') {
           // Fresh island: restart the round clock for the first player.
           this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+          this.scheduleSupplyDrop(now);
         }
         this.spawnPlayer(player, firstJoin, now);
         this.send(player.ws, {
@@ -695,7 +724,7 @@ export class GameServer {
           scale: round2(player.scale),
           spawn: { x: round2(player.x), y: round2(player.y), z: round2(player.z) },
           onlinePlayers: this.getJoinedPlayerCount(),
-          npcCount: GAME_CONSTANTS.NPC_COUNT + 1, // + Monday coffee crab
+          npcCount: GAME_CONSTANTS.NPC_TOTAL_COUNT, // 24 regular + coffee (golden transforms one)
           cinematicMs: firstJoin ? GAME_CONSTANTS.CINEMATIC_JOIN_MS : 0,
           iceServers: voiceIceServers(),
         });
@@ -754,7 +783,7 @@ export class GameServer {
         const speedCap =
           player.coconutCookStartedAt !== null
             ? GAME_CONSTANTS.WALK_SPEED * GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER * buffMult + 2
-            : Math.max(GAME_CONSTANTS.ROLL_SPEED, GAME_CONSTANTS.SPRINT_SPEED * GAME_CONSTANTS.STRAFE_SPEED_MULTIPLIER) * buffMult + 6; // roll/strafe + knockback headroom
+            : Math.max(GAME_CONSTANTS.ROLL_SPEED, GAME_CONSTANTS.SPRINT_SPEED * GAME_CONSTANTS.STRAFE_SPEED_MULTIPLIER) * classSpeedMultiplier(player.crabClass) * buffMult + 6; // roll/strafe + knockback headroom (Tank -18%)
         const maxStep = (speedCap * elapsedMs) / 1000 + 0.35;
         let targetX = msg.x;
         let targetZ = msg.z;
@@ -844,7 +873,7 @@ export class GameServer {
 
       case 'bury_start': {
         if (!player.joined || !player.alive) return;
-        if (player.weapon !== 'pistol' && player.weapon !== 'shotgun') return;
+        if (player.weapon === 'hidden' || player.weapon === 'knife') return; // any firearm can be buried
         if (this.isChanneling(player)) return;
         player.reloadStartAt = null;
         player.buryStartAt = now;
@@ -941,7 +970,7 @@ export class GameServer {
         if (player.ammo >= player.maxAmmo || player.clips <= 0) return;
 
         player.reloadStartAt = now;
-        player.weapon = 'pistol';
+        player.weapon = CRAB_CLASSES[crabClassIndex(player.crabClass)].weapon;
         player.emptyPistolHideAt = 0;
         break;
       }
@@ -1094,6 +1123,39 @@ export class GameServer {
         break;
       }
 
+      case 'supply_start': {
+        // Hold E by the landed supply crate: 6s unpack channel.
+        if (!player.joined || !player.alive) return;
+        if (this.isChanneling(player) || now < player.burrowUntil) return;
+        const drop = this.supplyDrop;
+        if (!drop || drop.state !== 'landed') return;
+        if (Math.hypot(player.x - drop.x, player.z - drop.z) > GAME_CONSTANTS.SUPPLY_INTERACT_RANGE + 0.6) return;
+        player.reloadStartAt = null;
+        player.supplyStartAt = now;
+        player.buryAnchorX = player.x;
+        player.buryAnchorZ = player.z;
+        player.rotY = Math.atan2(drop.x - player.x, drop.z - player.z);
+        player.state = 'loot_box';
+        player.emoteType = null;
+        break;
+      }
+
+      case 'supply_cancel': {
+        if (player.supplyStartAt !== null) {
+          player.supplyStartAt = null;
+          player.state = 'idle';
+        }
+        break;
+      }
+
+      case 'set_class': {
+        // Class change only between rounds (join screen is the other
+        // place); applies on the next spawnPlayer at round start.
+        if (!player.joined || this.roundPhase !== 'intermission') return;
+        player.crabClass = sanitizeCrabClass(msg.crabClass);
+        break;
+      }
+
       case 'voice_signal': {
         this.handleVoiceSignal(player, msg, now);
         break;
@@ -1129,7 +1191,7 @@ export class GameServer {
 
   /** Hold-E channels (bury / loot / smoke) immobilize the player. */
   private isHoldEChanneling(player: PlayerEntity): boolean {
-    return player.buryStartAt !== null || player.lootStartAt !== null || player.smokeStartAt !== null;
+    return player.buryStartAt !== null || player.lootStartAt !== null || player.smokeStartAt !== null || player.supplyStartAt !== null;
   }
 
   /**
@@ -1177,9 +1239,14 @@ export class GameServer {
     player.cinematicAnchorZ = pos.z;
     if (cinematic) player.y = pos.y + GAME_CONSTANTS.CINEMATIC_DROP_HEIGHT;
     player.weapon = 'hidden';
-    player.ammo = GAME_CONSTANTS.PISTOL_MAG_SIZE;
-    player.maxAmmo = GAME_CONSTANTS.PISTOL_MAG_SIZE;
-    player.clips = GAME_CONSTANTS.PISTOL_INITIAL_CLIPS;
+    // Class loadout: Scout sniper 4+3 mags, Tank M16 30+1 mag and
+    // 25 starting armor, Assassin silenced pistol 5+3 clips.
+    player.maxAmmo = classMagSize(player.crabClass);
+    player.ammo = player.maxAmmo;
+    player.clips = classInitialClips(player.crabClass);
+    player.armor = player.crabClass === 'tank' ? GAME_CONSTANTS.TANK_START_ARMOR : 0;
+    player.supplyStartAt = null;
+    player.m16Bloom = 0;
     player.reloadStartAt = null;
     player.shotgunAmmo = this.mutator === 'shotgun_island' ? GAME_CONSTANTS.SHOTGUN_AMMO : 0;
     // Smoke bombs never come free: 0 on spawn/respawn, loot boxes to get 1.
@@ -1222,6 +1289,89 @@ export class GameServer {
     player.chatText = undefined;
   }
 
+
+  // ---- Supply drop --------------------------------------------------
+  /** Schedule this round's single drop (2:30 remaining by default). */
+  private scheduleSupplyDrop(roundStartAt: number): void {
+    const override = envMs('SUPPLY_DROP_AFTER_MS', 0);
+    const roundMs = envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+    this.supplyDropAt = override
+      ? roundStartAt + override
+      : roundStartAt + Math.max(5000, roundMs - GAME_CONSTANTS.SUPPLY_DROP_AT_REMAINING_MS);
+    this.supplyDrop = null;
+  }
+
+  private updateSupplyDrop(now: number): void {
+    if (this.roundPhase !== 'playing') return;
+    if (!this.supplyDrop) {
+      if (
+        this.supplyDroppedRound !== this.roundNumber &&
+        this.supplyDropAt > 0 &&
+        now >= this.supplyDropAt &&
+        this.getJoinedPlayerCount() > 0
+      ) {
+        const pos = findSafeBeachSpawn();
+        this.supplyDrop = {
+          x: pos.x, y: pos.y + GAME_CONSTANTS.SUPPLY_DROP_HEIGHT, z: pos.z,
+          groundY: pos.y, state: 'falling', spawnedAt: now,
+          claimerId: null, claimerName: '',
+        };
+        this.supplyDroppedRound = this.roundNumber;
+        this.pendingEvents.push({ type: 'supply_drop', x: round2(pos.x), z: round2(pos.z) });
+      }
+      return;
+    }
+    const drop = this.supplyDrop;
+    if (drop.state === 'falling') {
+      const t = Math.min(1, (now - drop.spawnedAt) / envMs('SUPPLY_FALL_MS', GAME_CONSTANTS.SUPPLY_DROP_FALL_MS));
+      // Ease-out parachute descent with a gentle sway.
+      drop.y = drop.groundY + GAME_CONSTANTS.SUPPLY_DROP_HEIGHT * (1 - t) * (1 - t * 0.35);
+      if (t >= 1) {
+        drop.y = drop.groundY;
+        drop.state = 'landed';
+      }
+    }
+  }
+
+  /** Unpack finished: full HP, full armor, full ammo + throwables. */
+  private claimSupplyDrop(player: PlayerEntity, now: number): void {
+    const drop = this.supplyDrop;
+    if (!drop || drop.state !== 'landed') return;
+    drop.state = 'claimed';
+    drop.claimerId = player.id;
+    drop.claimerName = player.name;
+    player.hp = player.maxHp;
+    player.armor = GAME_CONSTANTS.ARMOR_MAX;
+    player.maxAmmo = classMagSize(player.crabClass);
+    player.ammo = player.maxAmmo;
+    player.clips = classInitialClips(player.crabClass);
+    if (player.shotgunAmmo > 0) player.shotgunAmmo = GAME_CONSTANTS.SHOTGUN_AMMO;
+    player.smokeBombs = Math.max(player.smokeBombs, 1);
+    player.coconuts = Math.max(player.coconuts, 1);
+    player.reloadStartAt = null;
+    this.pendingEvents.push({
+      type: 'supply_claimed', crabId: player.id, name: player.name,
+      x: round2(drop.x), y: round2(drop.y), z: round2(drop.z),
+    });
+    void now;
+  }
+
+  private supplyDropSnapshot(now: number): SupplyDropSnapshot | null {
+    const drop = this.supplyDrop;
+    if (!drop) return null;
+    const unpacker = [...this.clients.values()].find(
+      (pl) => pl.supplyStartAt !== null && pl.alive
+    );
+    return {
+      x: round2(drop.x), y: round2(drop.y), z: round2(drop.z),
+      state: drop.state,
+      fallProgress:
+        drop.state === 'falling'
+          ? Math.min(1, (now - drop.spawnedAt) / envMs('SUPPLY_FALL_MS', GAME_CONSTANTS.SUPPLY_DROP_FALL_MS))
+          : 1,
+      claimerName: drop.state === 'claimed' ? drop.claimerName : unpacker?.name,
+    };
+  }
 
   // ---- Arcade: scoring + streaks --------------------------------------
 
@@ -1366,7 +1516,7 @@ export class GameServer {
     killer: PlayerEntity,
     kind: 'parrot' | 'seagull' | AnimalKind,
     id: string,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'coconut',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'coconut' | 'sniper' | 'm16' | 'silenced',
     damage: number,
     dirX: number,
     dirY: number,
@@ -1672,7 +1822,8 @@ export class GameServer {
       this.damagePlayer(
         victim, dmg, pr.ownerId, owner?.name ?? 'Coconut', 'coconut',
         dx * inv, 0.55, dz * inv, now,
-        isSelf ? undefined : owner
+        isSelf ? undefined : owner, undefined, false,
+        dist <= GAME_CONSTANTS.COCONUT_LETHAL_RADIUS // lethal core pierces armor
       );
       if (isSelf && victim.hp <= 0) {
         // Suicide by coconut: no points; streak window pauses while dead.
@@ -1779,35 +1930,62 @@ export class GameServer {
     }
 
     if (shooter.ammo <= 0 || shooter.reloadStartAt !== null) return;
-    if (now - shooter.lastShotAt < GAME_CONSTANTS.PISTOL_COOLDOWN_MS) return;
+    if (now - shooter.lastShotAt < classCooldownMs(shooter.crabClass)) return;
+
+    // Class weapon: Scout sniper / Tank M16 / Assassin silenced pistol.
+    const cls = shooter.crabClass;
+    const weapon = CRAB_CLASSES[crabClassIndex(cls)].weapon;
+    // M16 recoil bloom: sustained fire widens the cone, pauses reset it.
+    let sdx = dx, sdy = dy, sdz = dz;
+    if (cls === 'tank') {
+      shooter.m16Bloom =
+        now - shooter.lastShotAt < 300
+          ? Math.min(GAME_CONSTANTS.M16_SPREAD_BLOOM_MAX, shooter.m16Bloom + 0.004)
+          : GAME_CONSTANTS.M16_SPREAD_BASE;
+      const spread = shooter.m16Bloom *
+        (this.isSmokeBuffed(shooter, now) ? GAME_CONSTANTS.SMOKE_FOCUS_SPREAD_MULTIPLIER : 1);
+      sdx += (Math.random() - 0.5) * 2 * spread;
+      sdy += (Math.random() - 0.5) * 2 * spread;
+      sdz += (Math.random() - 0.5) * 2 * spread;
+      const l = Math.hypot(sdx, sdy, sdz) || 1;
+      sdx /= l; sdy /= l; sdz /= l;
+    }
 
     shooter.lastShotAt = now;
     shooter.ammo -= 1;
-    shooter.weapon = 'pistol';
+    shooter.weapon = weapon;
     shooter.emoteType = null;
     shooter.rotY = Math.atan2(dx, dz);
 
-    // Only auto-hide the empty pistol if completely out of clips too; otherwise wait for [R] reload or [E] bury!
+    // Only auto-hide the empty gun if completely out of clips too; otherwise wait for [R] reload or [E] bury!
     if (shooter.ammo === 0 && shooter.clips === 0) {
       shooter.emptyPistolHideAt = now + 950;
     }
 
-    const ox = shooter.x + dx * 0.7;
+    const ox = shooter.x + sdx * 0.7;
     const oy = shooter.y + 0.65 * shooter.scale;
-    const oz = shooter.z + dz * 0.7;
+    const oz = shooter.z + sdz * 0.7;
+    const range =
+      cls === 'scout' ? GAME_CONSTANTS.SNIPER_RANGE
+      : cls === 'tank' ? GAME_CONSTANTS.M16_RANGE
+      : GAME_CONSTANTS.PISTOL_RANGE;
+    const rayRes = this.castProjectileRay(shooter.id, ox, oy, oz, sdx, sdy, sdz, range);
 
-    const rayRes = this.castProjectileRay(shooter.id, ox, oy, oz, dx, dy, dz, GAME_CONSTANTS.PISTOL_RANGE);
-
-    // Send nearby NPC crabs into 3-second chaotic panic mode!
-    this.npcManager.triggerPanicNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_PISTOL, now);
+    // Panic radius: silenced pistol barely ripples the beach; sniper
+    // and M16 announce themselves to everyone.
+    const panicRadius =
+      cls === 'assassin' ? GAME_CONSTANTS.SILENCED_PANIC_RADIUS
+      : cls === 'scout' ? GAME_CONSTANTS.PANIC_RADIUS_SHOTGUN
+      : GAME_CONSTANTS.PANIC_RADIUS_PISTOL;
+    this.npcManager.triggerPanicNear(shooter.x, shooter.z, panicRadius, now);
     if (shooter.id !== '__warmup__') {
-      this.wildlifeManager.scareNear(shooter.x, shooter.z, GAME_CONSTANTS.PANIC_RADIUS_PISTOL);
+      this.wildlifeManager.scareNear(shooter.x, shooter.z, panicRadius);
     }
 
     this.pendingEvents.push({
       type: 'shot',
       shooterId: shooter.id,
-      weapon: 'pistol',
+      weapon,
       fromX: round2(ox),
       fromY: round2(oy),
       fromZ: round2(oz),
@@ -1820,12 +1998,20 @@ export class GameServer {
     if (rayRes.hitTarget) {
       const zone = rayRes.zone ?? 'body';
       const dmg =
-        zone === 'head'
-          ? GAME_CONSTANTS.PISTOL_HEADSHOT_DAMAGE
-          : zone === 'limb'
-            ? GAME_CONSTANTS.PISTOL_LIMB_DAMAGE
-            : GAME_CONSTANTS.PISTOL_DAMAGE;
-      this.applyProjectileDamage(shooter, rayRes.hitTarget, dmg, 'pistol', dx, dy, dz, now, zone);
+        cls === 'scout'
+          ? GAME_CONSTANTS.SNIPER_DAMAGE // one-shot kill, any zone
+          : cls === 'tank'
+            ? zone === 'head'
+              ? GAME_CONSTANTS.M16_DAMAGE_HEAD
+              : zone === 'limb'
+                ? GAME_CONSTANTS.M16_DAMAGE_LIMB
+                : GAME_CONSTANTS.M16_DAMAGE_BODY
+            : zone === 'head'
+              ? GAME_CONSTANTS.PISTOL_HEADSHOT_DAMAGE
+              : zone === 'limb'
+                ? GAME_CONSTANTS.PISTOL_LIMB_DAMAGE
+                : GAME_CONSTANTS.PISTOL_DAMAGE;
+      this.applyProjectileDamage(shooter, rayRes.hitTarget, dmg, weapon, sdx, sdy, sdz, now, zone);
     }
   }
 
@@ -2180,7 +2366,7 @@ export class GameServer {
     shooter: PlayerEntity,
     hitTarget: ProjectileTarget,
     dmg: number,
-    weapon: 'pistol' | 'shotgun',
+    weapon: 'pistol' | 'shotgun' | 'sniper' | 'm16' | 'silenced',
     dx: number,
     dy: number,
     dz: number,
@@ -2194,7 +2380,7 @@ export class GameServer {
     } else if (hitTarget.type === 'player') {
       this.damagePlayer(
         hitTarget.entity, dmg, shooter.id, shooter.name, weapon, dx, dy, dz, now, shooter,
-        zone, headshot
+        zone, headshot, weapon === 'sniper' // sniper pierces armor
       );
     } else {
       const res = this.npcManager.damageNpc(hitTarget.id, dmg, now, shooter.x, shooter.z);
@@ -2261,7 +2447,7 @@ export class GameServer {
     attacker.state = 'knife_slash';
     attacker.knifeVisibleUntil = now + GAME_CONSTANTS.KNIFE_SHOW_MS;
 
-    if (attacker.weapon !== 'pistol' && attacker.weapon !== 'shotgun') {
+    if (attacker.weapon === 'hidden') {
       attacker.weapon = 'knife';
     }
 
@@ -2424,20 +2610,30 @@ export class GameServer {
     damage: number,
     attackerId: string,
     attackerName: string,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano' | 'sniper' | 'm16' | 'silenced',
     dirX: number,
     dirY: number,
     dirZ: number,
     now: number,
     killerPlayer?: PlayerEntity,
     zone?: HitZone,
-    headshot?: boolean
+    headshot?: boolean,
+    bypassArmor = false
   ): void {
     if (!victim.alive) return;
     // Cinematic-join spawn protection: the drop cannot be farmed.
     if (now < victim.spawnProtectionUntil) return;
     this.cancelSmokeChannel(victim); // getting shot interrupts smoking
-    victim.hp = Math.max(0, victim.hp - damage);
+    if (victim.supplyStartAt !== null) {
+      victim.supplyStartAt = null; // damage interrupts unpacking
+      if (victim.state === 'loot_box') victim.state = 'idle';
+    }
+    // Armor pool absorbs first (100 HP + 50 armor = 150% effective).
+    // Bypass: sniper, kraken, volcano direct, coconut lethal core
+    // (callers pass bypassArmor). Everything else chews armor first.
+    const absorbed = applyArmor(victim.hp, victim.armor, damage, bypassArmor);
+    victim.hp = absorbed.hp;
+    victim.armor = absorbed.armor;
     victim.lastDamagedAt = now;
 
     this.pendingEvents.push({
@@ -2448,6 +2644,8 @@ export class GameServer {
       weapon,
       damage,
       hpRemaining: Math.round(victim.hp),
+      armorDamage: absorbed.armorDamage,
+      armorRemaining: Math.round(victim.armor),
       x: round2(victim.x),
       y: round2(victim.y),
       z: round2(victim.z),
@@ -2468,6 +2666,8 @@ export class GameServer {
       victim.smokeStartAt = null;
       victim.smokePackId = null;
       victim.smokeBuffUntil = 0;
+      victim.supplyStartAt = null;
+      victim.armor = 0;
       victim.coconutCookStartedAt = null; // lit bomb is lost with the crab
       victim.reloadStartAt = null;
       victim.respawnAt = now + GAME_CONSTANTS.RESPAWN_DELAY_MS;
@@ -2615,7 +2815,7 @@ export class GameServer {
                 g.targetY = p.y + 0.5;
                 g.targetZ = p.z;
                 // Full HP -> left at 10 HP; below 100 HP -> dead.
-                const dmg = seagullStrikeDamage(p.hp, p.maxHp);
+                const dmg = seagullStrikeDamage(p.hp, p.maxHp, p.armor);
                 this.damagePlayer(
                   p, dmg, g.id, 'Wild Seagull', 'seagull',
                   strikeDirX, 0.65, strikeDirZ, now
@@ -2817,6 +3017,7 @@ export class GameServer {
     this.npcManager.setRaving(false, now);
     for (const player of this.playersById.values()) {
       player.coconutCookStartedAt = null; // lit bombs fizzle at round end
+      player.supplyStartAt = null;
     }
     for (const player of this.playersById.values()) {
       if (player.joined && !player.alive) this.spawnPlayer(player);
@@ -2837,6 +3038,7 @@ export class GameServer {
     this.npcManager.setRaving(false, now);
     this.npcManager.resetCoffeeCrab(now);
     this.roundEndsAt = now + envMs('ROUND_MS', GAME_CONSTANTS.ROUND_MS);
+    this.scheduleSupplyDrop(now);
     for (const player of this.playersById.values()) {
       if (!player.joined) continue;
       player.score = 0;
@@ -2873,7 +3075,7 @@ export class GameServer {
     return players.map((pl) => ({
       id: pl.id, name: pl.name, playerKills: pl.playerKills,
       npcKills: pl.npcKills, score: pl.score, alive: pl.alive,
-      respects: pl.respects,
+      respects: pl.respects, crabClass: pl.crabClass,
     }));
   }
 
@@ -2950,8 +3152,8 @@ export class GameServer {
         victim.waterSince = null;
         // Instant kill regardless of HP; knockback flings the corpse ashore.
         this.damagePlayer(
-          victim, victim.maxHp, 'kraken', 'The Kraken', 'kraken',
-          dirX, 0.7, dirZ, now
+          victim, victim.maxHp + GAME_CONSTANTS.ARMOR_MAX, 'kraken', 'The Kraken', 'kraken',
+          dirX, 0.7, dirZ, now, undefined, undefined, false, true // kraken ignores armor
         );
       }
     }
@@ -3152,7 +3354,8 @@ export class GameServer {
       const inv = dist > 0.01 ? 1 / dist : 0;
       this.damagePlayer(
         victim, dmg, 'volcano', 'Volcano Rock', 'volcano',
-        dx * inv, 0.65, dz * inv, now
+        dx * inv, 0.65, dz * inv, now, undefined, undefined, false,
+        dist <= GAME_CONSTANTS.VOLCANO_DIRECT_RADIUS // direct hit pierces armor
       );
     }
 
@@ -3231,12 +3434,21 @@ export class GameServer {
           y: pl.y,
           z: pl.z,
           alive: pl.alive,
-          gunExposed: pl.weapon === 'pistol' || pl.weapon === 'shotgun',
+          // Any exposed firearm snitches; silenced pistol only at
+          // point-blank range, sniper/M16 from further than classic.
+          gunExposed: ['pistol', 'shotgun', 'sniper', 'm16', 'silenced'].includes(pl.weapon),
+          detectRadius:
+            pl.weapon === 'silenced'
+              ? GAME_CONSTANTS.SILENCED_PARROT_DETECT_RADIUS
+              : pl.weapon === 'sniper' || pl.weapon === 'm16'
+                ? GAME_CONSTANTS.CLASS_PARROT_DETECT_RADIUS
+                : GAME_CONSTANTS.PARROT_DETECT_RADIUS,
         })),
       (x1, z1, x2, z2) => this.segmentBlockedBySmoke(x1, z1, x2, z2),
       this.pendingEvents
     );
     this.updateRounds(now);
+    this.updateSupplyDrop(now);
     this.updateGolden(now);
     this.updateCoconutCooking(now);
     this.updateProjectiles(dt, now);
@@ -3352,7 +3564,7 @@ export class GameServer {
 
       // Check pistol reload completion (hit [R] to load 5 fresh bullets from a clip!)
       if (player.reloadStartAt !== null) {
-        if (now - player.reloadStartAt >= GAME_CONSTANTS.PISTOL_RELOAD_MS) {
+        if (now - player.reloadStartAt >= classReloadMs(player.crabClass)) {
           player.reloadStartAt = null;
           if (player.clips > 0) {
             player.clips -= 1;
@@ -3374,7 +3586,7 @@ export class GameServer {
           player.lootStartAt = null;
           player.lootBoxId = null;
           player.state = 'idle';
-          player.clips += GAME_CONSTANTS.AMMO_BOX_CLIPS_GAIN;
+          player.clips += classAmmoBoxClips(player.crabClass);
           player.smokeBombs = Math.min(GAME_CONSTANTS.SMOKE_BOMB_MAX, player.smokeBombs + 1);
           this.pendingEvents.push({
             type: 'box_looted',
@@ -3383,6 +3595,20 @@ export class GameServer {
             y: round2(box.y),
             z: round2(box.z),
           });
+        }
+      }
+
+      // Supply unpack: 6s channel, claim once. Damage/release/move
+      // already interrupted it (damagePlayer / supply_cancel / anchor).
+      if (player.supplyStartAt !== null) {
+        const drop = this.supplyDrop;
+        if (!drop || drop.state !== 'landed') {
+          player.supplyStartAt = null;
+          if (player.state === 'loot_box') player.state = 'idle';
+        } else if (now - player.supplyStartAt >= GAME_CONSTANTS.SUPPLY_UNPACK_MS) {
+          player.supplyStartAt = null;
+          player.state = 'idle';
+          this.claimSupplyDrop(player, now);
         }
       }
 
@@ -3417,7 +3643,8 @@ export class GameServer {
       if (player.emptyPistolHideAt > 0 && now >= player.emptyPistolHideAt) {
         player.emptyPistolHideAt = 0;
         if (
-          (player.weapon === 'pistol' && player.ammo === 0 && player.clips === 0) ||
+          (['pistol', 'sniper', 'm16', 'silenced'].includes(player.weapon) &&
+            player.ammo === 0 && player.clips === 0) ||
           (player.weapon === 'shotgun' && player.shotgunAmmo === 0)
         ) {
           player.weapon = 'hidden';
@@ -3433,7 +3660,7 @@ export class GameServer {
     }
 
     // Compact wire tuples (see shared/protocol.ts): ~3x smaller than keyed
-    // objects, which matters at 136 crabs x 20Hz x every connected client.
+    // objects, which matters at 25 NPC crabs x 20Hz x every client.
     const crabs: CrabWire[] = this.npcManager.getWireSnapshots();
     for (const player of this.playersById.values()) {
       if (!player.joined || !player.alive) continue;
@@ -3454,9 +3681,13 @@ export class GameServer {
           (player.coconutCookStartedAt !== null ? 8192 : 0) |
           (player.state === 'parachuting' ? 16384 : 0) |
           (player.konamiShades ? 65536 : 0) |
-          (now < player.voiceSpeakingUntil ? 131072 : 0),
+          (now < player.voiceSpeakingUntil ? 131072 : 0) |
+          (crabClassIndex(player.crabClass) << 18) |
+          // Assassin crouch camouflage (cover state = crouched).
+          (player.crabClass === 'assassin' && player.state === 'cover' ? 1048576 : 0),
       ];
-      if (player.chatText) wire.push(player.chatText);
+      wire.push(player.chatText);
+      wire.push(Math.round(player.armor));
       crabs.push(wire);
     }
 
@@ -3486,6 +3717,7 @@ export class GameServer {
     // Leaderboard only re-sent when it actually changes (kills/joins/deaths).
     const leaderboardWire: LeaderboardWire[] = this.getLeaderboard().map((e) => [
       e.id, e.name, e.playerKills, e.npcKills, e.score, e.alive ? 1 : 0, e.respects,
+      crabClassIndex(e.crabClass ?? 'assassin'),
     ]);
     const leaderboardJson = JSON.stringify(leaderboardWire);
     if (leaderboardJson !== this.lastLeaderboardJson) {
@@ -3557,6 +3789,7 @@ export class GameServer {
       `,"projectiles":${JSON.stringify(projectiles)},"smokeClouds":${JSON.stringify(smokeClouds)}` +
       `,"parrots":${JSON.stringify(parrots)},"volcano":${JSON.stringify(volcanoWire)}` +
       `,"meme":[${Math.max(0, this.raveUntil - now)},${this.toiletClaimed ? 0 : 1}]` +
+      `,"supplyDrop":${JSON.stringify(this.supplyDropSnapshot(now))}` +
       `,"round":${roundJson},"onlinePlayers":${onlinePlayers},"self":`;
     const snapshotTailWithLeaderboard = `,"leaderboard":${leaderboardJson}}`;
     const snapshotTailWithRoster = `,"roster":${rosterJson}}`;
@@ -3583,10 +3816,18 @@ export class GameServer {
             clips: player.clips,
             reloadProgress:
               player.reloadStartAt !== null
-                ? Math.min(1, (now - player.reloadStartAt) / GAME_CONSTANTS.PISTOL_RELOAD_MS)
+                ? Math.min(1, (now - player.reloadStartAt) / classReloadMs(player.crabClass))
                 : 0,
             shotgunAmmo: player.shotgunAmmo,
             weapon: player.weapon,
+            crabClass: player.crabClass,
+            armor: Math.round(player.armor),
+            maxArmor: GAME_CONSTANTS.ARMOR_MAX,
+            supplyProgress:
+              player.supplyStartAt !== null
+                ? Math.min(1, (now - player.supplyStartAt) / GAME_CONSTANTS.SUPPLY_UNPACK_MS)
+                : 0,
+            reloadMs: classReloadMs(player.crabClass),
             buryProgress:
               player.buryStartAt !== null
                 ? Math.min(1, (now - player.buryStartAt) / GAME_CONSTANTS.BURY_DURATION_MS)

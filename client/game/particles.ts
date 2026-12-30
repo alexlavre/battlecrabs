@@ -525,7 +525,7 @@ export class ParticleSystem {
     x: number,
     y: number,
     z: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano' | 'sniper' | 'm16' | 'silenced' | 'sniper' | 'm16' | 'silenced',
     dirX = 0,
     dirY = 0.3,
     dirZ = 0,
@@ -675,7 +675,7 @@ export class ParticleSystem {
     dirX: number,
     dirY: number,
     dirZ: number,
-    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano',
+    weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano' | 'sniper' | 'm16' | 'silenced' | 'sniper' | 'm16' | 'silenced',
     isPlayer: boolean
   ): void {
     // Cap active corpses so frame rate never dips

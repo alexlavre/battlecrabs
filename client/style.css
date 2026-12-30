@@ -2106,3 +2106,82 @@ body.touch .fs-hint-toggle { min-height: 44px; }
 }
 body.touch .voice-note { display: none; }
 body.touch .voice-row { margin-bottom: 8px; }
+
+/* --- Classes + armor + supply drop + scope --- */
+.class-picker {
+  margin: 0 0 12px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 12px 12px 10px;
+}
+.class-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.class-card {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: 10px 7px 8px; border-radius: 14px; cursor: pointer;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07); color: #fff;
+  font-family: inherit; text-align: center;
+  transition: transform 0.1s ease, border-color 0.1s ease, background 0.1s ease;
+  min-height: 44px;
+}
+.class-card:hover { transform: translateY(-2px); }
+.class-card.selected {
+  border-color: var(--gold); background: rgba(246, 196, 69, 0.16);
+  box-shadow: 0 0 16px rgba(246, 196, 69, 0.4);
+}
+.class-icon { font-size: 1.5rem; line-height: 1; }
+.class-name { font-weight: 900; font-size: 0.95rem; letter-spacing: 0.03em; }
+.class-weapon { font-weight: 800; font-size: 0.7rem; color: var(--gold); text-transform: uppercase; }
+.class-desc { font-size: 0.68rem; font-weight: 600; color: var(--muted); line-height: 1.35; }
+.class-stats { font-size: 0.58rem; font-weight: 800; color: rgba(255,255,255,0.75); margin-top: 3px; }
+body.touch .class-card { padding: 7px 5px 6px; }
+body.touch .class-desc { display: none; }
+body.touch .class-icon { font-size: 1.2rem; }
+
+.self-armor-wrap {
+  display: flex; align-items: center; gap: 6px;
+}
+.armor-track {
+  width: 150px; height: 7px; border-radius: 999px; overflow: hidden;
+  background: rgba(10, 20, 34, 0.75); border: 1px solid rgba(120, 190, 255, 0.45);
+}
+.self-armor-fill {
+  height: 100%; width: 100%;
+  background: linear-gradient(90deg, #2f7fd6, #57b6ff);
+  transition: width 0.12s ease;
+}
+.armor-num { font-weight: 900; font-size: 0.78rem; color: #9fd2ff; text-shadow: 0 1px 4px rgba(0,0,0,0.7); }
+.armor-label { font-size: 0.8rem; }
+.class-chip { cursor: pointer; font-family: inherit; }
+.ammo-big { font-size: 1.25rem; font-weight: 900; color: #fff; }
+.ammo-big-max { font-size: 0.8rem; color: var(--muted); font-weight: 800; }
+
+/* Scout scope overlay: black surround, circular optic, mil-dots.
+   Breath sway is a gentle CSS drift on the reticle. */
+.scope-overlay {
+  position: fixed; inset: 0; z-index: 8; pointer-events: none;
+  background: radial-gradient(circle at center, transparent 31vmin, rgba(0,0,0,0.97) 32.5vmin);
+}
+.scope-reticle {
+  position: absolute; left: 50%; top: 50%;
+  width: 62vmin; height: 62vmin; transform: translate(-50%, -50%);
+  border: 3px solid rgba(0,0,0,0.85); border-radius: 50%;
+  box-shadow: inset 0 0 60px rgba(0,0,0,0.45);
+  animation: scope-sway 3.4s ease-in-out infinite;
+}
+@keyframes scope-sway {
+  0%, 100% { transform: translate(-50.15%, -50.1%); }
+  50% { transform: translate(-49.85%, -49.9%); }
+}
+.scope-line { position: absolute; background: rgba(10,10,10,0.9); }
+.scope-h { left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%); }
+.scope-v { top: 0; bottom: 0; left: 50%; width: 2px; transform: translateX(-50%); }
+.scope-dot {
+  position: absolute; width: 5px; height: 5px; border-radius: 50%;
+  background: rgba(10,10,10,0.9); left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .scope-reticle { animation: none; }
+}

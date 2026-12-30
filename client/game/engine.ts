@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, concussionEnvelope, clampCoconutTarget, concussionIntensity, solveTargetedThrow } from '../../shared/constants';
+import { CRAB_CLASSES, GAME_CONSTANTS, MUTATORS, PARROT_SQUAWKS, TAUNTS, classCooldownMs, classSpeedMultiplier, concussionEnvelope, clampCoconutTarget, concussionIntensity, solveTargetedThrow } from '../../shared/constants';
+import type { CrabClassId } from '../../shared/constants';
 import { ANIMAL_NAMES } from '../../shared/protocol';
 import type {
   AmmoBoxSnapshot,
@@ -19,6 +20,7 @@ import type {
   VolcanoSnapshot,
   ServerMessage,
   ShotgunPickupSnapshot,
+  SupplyDropSnapshot,
 } from '../../shared/protocol';
 import { getNearbyFoodAt, getTerrainHeight, getWorldLayout, resolveWorldBoundsAndCollisions } from '../../shared/worldData';
 import { SoundManager } from '../audio';
@@ -27,7 +29,7 @@ import { CrabVisual } from './crabMesh';
 import { createIslandVisuals, type IslandVisuals } from './island';
 import { KrakenVisual } from './krakenMesh';
 import { ParticleSystem } from './particles';
-import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual, buildCoconutVisual, buildShotgunPickupVisual, buildSmokeBombVisual } from './pickupsMesh';
+import { buildAmmoBoxVisual, buildCigarettePackVisual, buildCoconutPickupVisual, buildCoconutVisual, buildShotgunPickupVisual, buildSmokeBombVisual, buildSupplyCrateVisual } from './pickupsMesh';
 import { createWorldEnvironment, type WorldEnvironment } from './scene';
 import { ParrotVisual } from './parrotMesh';
 import { PredatorSeagullVisual } from './seagullMesh';
@@ -56,6 +58,8 @@ export interface HudUpdateData {
   mutatorDesc: string;
   crouchedInCover: boolean;
   isAiming: boolean;
+  isScoping: boolean; // Scout scope overlay up
+  nearSupplyDrop: boolean;
   staminaRatio: number; // 0..1
   isSprinting: boolean;
   concussionIntensity: number; // 0..1 current (enveloped) blast dizziness
@@ -181,7 +185,7 @@ export class BattleCrabsEngine {
   private selfState: SelfPlayerState | null = null;
   private leaderboard: LeaderboardEntry[] = [];
   private onlinePlayers = 0;
-  private npcCount: number = GAME_CONSTANTS.NPC_COUNT;
+  private npcCount: number = GAME_CONSTANTS.NPC_TOTAL_COUNT;
   private killedByBanner: string | null = null;
   private killedByName: string | null = null;
   private killedByWeapon: string | null = null;
@@ -210,6 +214,11 @@ export class BattleCrabsEngine {
   private holdingBuryKey = false;
   private holdingLootKey = false;
   private holdingSmokeKey = false;
+  private holdingSupplyKey = false;
+  private mouseFireHeld = false;
+  private supplyDropState: SupplyDropSnapshot | null = null;
+  private supplyVisual: { group: THREE.Group; ring: THREE.Mesh; beam: THREE.Mesh; lid: THREE.Group; chute: THREE.Group } | null = null;
+  private lastSupplyFlareAt = 0;
   // Coconut hold-to-aim: [H] lights the fuse (3s cook, no cancel).
   // MOUSE moves a ground target (forward = farther, sideways =
   // sideways) independent of the camera; release throws to it.
@@ -327,11 +336,25 @@ export class BattleCrabsEngine {
     this.loop(performance.now());
   }
 
-  public joinGame(nickname: string, shellIdx = 0, hatIdx = 0): void {
+  public joinGame(nickname: string, shellIdx = 0, hatIdx = 0, crabClass: CrabClassId = 'assassin'): void {
     this.sound.unlock();
     this.voice.unlockAudio(); // join click is the autoplay gesture
     const mutator = new URLSearchParams(window.location.search).get('mutator') ?? undefined;
-    this.network.send({ type: 'join', name: nickname, shellIdx, hatIdx, mutator });
+    this.network.send({ type: 'join', name: nickname, shellIdx, hatIdx, mutator, crabClass });
+  }
+
+  /** Intermission class change (server validates phase). */
+  public setClass(crabClass: CrabClassId): void {
+    this.network.send({ type: 'set_class', crabClass });
+  }
+
+  /** Scout scoped (sniper out, not shotgun override). */
+  public get isScoping(): boolean {
+    return (
+      this.isAiming &&
+      this.selfState?.crabClass === 'scout' &&
+      (this.selfState?.shotgunAmmo ?? 0) === 0
+    );
   }
 
   public get isTouchMode(): boolean {
@@ -418,7 +441,8 @@ export class BattleCrabsEngine {
       this.coconutTargetZ = clamped.z;
       return;
     }
-    const sensitivity = 0.0032 * (1 - this.aimFactor * 0.46) * scale;
+    const scopeTighten = this.isScoping ? 0.85 : 0.46;
+    const sensitivity = 0.0032 * (1 - this.aimFactor * scopeTighten) * scale;
     this.camYaw -= dx * sensitivity;
     // Full sky-to-ground vertical look (-1.22 rad = high into the sky, +1.22 rad = down at the sand)
     this.camPitch = clamp(this.camPitch + dy * sensitivity, -1.22, 1.22);
@@ -555,6 +579,11 @@ export class BattleCrabsEngine {
       this.holdingSmokeKey = false;
       this.network.send({ type: 'smoke_cancel' });
     }
+    if (this.holdingSupplyKey) {
+      this.holdingSupplyKey = false;
+      this.network.send({ type: 'supply_cancel' });
+    }
+    this.mouseFireHeld = false;
   };
 
   private onResize = (): void => {
@@ -718,10 +747,12 @@ export class BattleCrabsEngine {
       this.holdingBuryKey ||
       this.holdingLootKey ||
       this.holdingSmokeKey ||
+      this.holdingSupplyKey ||
       (this.selfState !== null &&
         (this.selfState.buryProgress > 0 ||
           this.selfState.lootProgress > 0 ||
           this.selfState.smokeProgress > 0 ||
+          this.selfState.supplyProgress > 0 ||
           this.selfState.burrowRemainingMs > 0))
     );
   }
@@ -816,6 +847,12 @@ export class BattleCrabsEngine {
         this.network.send({ type: 'smoke_cancel' });
       }
     }
+    if (this.holdingSupplyKey) {
+      this.holdingSupplyKey = false;
+      if (this.selfState && this.selfState.supplyProgress > 0) {
+        this.network.send({ type: 'supply_cancel' });
+      }
+    }
   }
 
   private tryReload(): void {
@@ -892,6 +929,12 @@ export class BattleCrabsEngine {
       Math.hypot(this.coconutVisual.data.x - this.px, this.coconutVisual.data.z - this.pz) <=
       GAME_CONSTANTS.COCONUT_PICKUP_RANGE
     );
+  }
+
+  private isNearSupplyDrop(): boolean {
+    const d = this.supplyDropState;
+    if (!d || d.state !== 'landed') return false;
+    return Math.hypot(d.x - this.px, d.z - this.pz) <= GAME_CONSTANTS.SUPPLY_INTERACT_RANGE;
   }
 
   private tryThrow(kind: 'smoke' | 'coconut'): void {
@@ -1068,6 +1111,14 @@ export class BattleCrabsEngine {
       return;
     }
 
+    // 1d. Supply crate landed nearby: Hold E 6s to unpack (full HP,
+    // full armor, full ammo). Beats bury/loot; damage interrupts.
+    if (this.isNearSupplyDrop()) {
+      this.holdingSupplyKey = true;
+      this.network.send({ type: 'supply_start' });
+      return;
+    }
+
     // 2. Easter egg: near a shipwreck cigarette pack, Hold E for 3s to smoke.
     const nearPack = this.findNearestCigPack();
     if (nearPack) {
@@ -1085,7 +1136,7 @@ export class BattleCrabsEngine {
     }
 
     // 4. If carrying an exposed firearm (pistol or shotgun), Hold E for 3s to bury & hide it!
-    if (this.selfState.weapon === 'pistol' || this.selfState.weapon === 'shotgun') {
+    if (this.selfState.weapon !== 'hidden' && this.selfState.weapon !== 'knife') {
       this.holdingBuryKey = true;
       this.network.send({ type: 'bury_start' });
       return;
@@ -1116,6 +1167,7 @@ export class BattleCrabsEngine {
         return;
       }
       if (this.selfState?.alive && !this.coconutAiming) {
+        this.mouseFireHeld = true; // M16 full-auto (others rate-limited)
         this.performPrimaryAttack();
       }
     } else if (e.button === 2) {
@@ -1141,6 +1193,7 @@ export class BattleCrabsEngine {
   };
 
   private onMouseUp = (e: MouseEvent): void => {
+    if (e.button === 0) this.mouseFireHeld = false;
     if (e.button === 2) {
       this.isDraggingCamera = false;
       if (this.isAiming) {
@@ -1254,7 +1307,7 @@ export class BattleCrabsEngine {
     const now = performance.now();
     const cooldown = usingShotgun
       ? GAME_CONSTANTS.SHOTGUN_COOLDOWN_MS
-      : GAME_CONSTANTS.PISTOL_COOLDOWN_MS;
+      : classCooldownMs(this.selfState.crabClass);
     if (now - this.lastLocalShotSent < cooldown - 30) return;
     this.lastLocalShotSent = now;
 
@@ -1264,8 +1317,9 @@ export class BattleCrabsEngine {
     const camOrigin = raycaster.ray.origin;
     const camDir = raycaster.ray.direction;
 
-    let aimDist = 48;
-    for (let t = 4; t < 48; t += 0.8) {
+    const maxAim = this.selfState.crabClass === 'scout' && !usingShotgun ? GAME_CONSTANTS.SNIPER_RANGE : 55;
+    let aimDist = maxAim;
+    for (let t = 4; t < maxAim; t += 0.8) {
       const rx = camOrigin.x + camDir.x * t;
       const ry = camOrigin.y + camDir.y * t;
       const rz = camOrigin.z + camDir.z * t;
@@ -1314,13 +1368,24 @@ export class BattleCrabsEngine {
     const aimPoint = camOrigin.clone().addScaledVector(camDir, bestCrabDist);
     const muzzle = new THREE.Vector3(this.px, this.py + 0.65 * this.playerScale, this.pz);
     const dir = aimPoint.sub(muzzle).normalize();
+    // Scout hip-fire is wild: the sniper only earns its one-shot
+    // through the scope (or ADS). Unscoped shots scatter ~2 degrees.
+    if (this.selfState.crabClass === 'scout' && !usingShotgun && !this.isAiming) {
+      dir.x += (Math.random() - 0.5) * 0.07;
+      dir.y += (Math.random() - 0.5) * 0.07;
+      dir.z += (Math.random() - 0.5) * 0.07;
+      dir.normalize();
+    }
 
     this.pRotY = Math.atan2(dir.x, dir.z);
 
     // Extra-massive kick when blasting the close-range blunderbuss Shotgun!
     // Cigarette "focus" steadies the claw: recoil x0.45 while buffed.
     const mult =
-      (usingShotgun ? 1.65 : 1.0) *
+      (usingShotgun ? 1.65
+        : this.selfState.crabClass === 'scout' ? 2.1
+        : this.selfState.crabClass === 'tank' ? 0.32
+        : 0.7) *
       (this.smokeBuffed ? GAME_CONSTANTS.SMOKE_FOCUS_RECOIL_MULTIPLIER : 1);
     this.recoilPitch += 0.092 * mult;
     this.recoilYaw += (Math.random() - 0.5) * 0.065 * mult;
@@ -1514,6 +1579,7 @@ export class BattleCrabsEngine {
         this.syncProjectiles(msg.projectiles ?? []);
         this.syncSmokeClouds(msg.smokeClouds ?? []);
         this.syncVolcano(msg.volcano ?? { phase: 'idle', phaseRatio: 0, rocks: [] });
+        this.syncSupplyDrop(msg.supplyDrop ?? null);
         this.memeState = msg.meme ?? { raveEndsInMs: 0, toiletAvailable: true };
         this.island.setGoldenToiletAvailable(this.memeState.toiletAvailable);
         this.emitHud();
@@ -1549,7 +1615,9 @@ export class BattleCrabsEngine {
       }
 
       crab.setScale(snap.scale);
-      crab.setHealth(snap.hp, snap.maxHp);
+      crab.setHealth(snap.hp, snap.maxHp, snap.armor);
+      crab.crabClass = snap.crabClass;
+      crab.camo = snap.camo;
       crab.targetX = snap.x;
       crab.targetY = snap.y;
       crab.targetZ = snap.z;
@@ -1598,6 +1666,33 @@ export class BattleCrabsEngine {
         crab.dispose();
         this.crabs.delete(id);
       }
+    }
+  }
+
+  private syncSupplyDrop(drop: SupplyDropSnapshot | null): void {
+    this.supplyDropState = drop;
+    if (!drop) {
+      if (this.supplyVisual) {
+        this.env.scene.remove(this.supplyVisual.group);
+        this.supplyVisual = null;
+      }
+      return;
+    }
+    if (!this.supplyVisual) {
+      this.supplyVisual = buildSupplyCrateVisual();
+      this.env.scene.add(this.supplyVisual.group);
+    }
+    const v = this.supplyVisual;
+    v.group.position.set(drop.x, drop.y, drop.z);
+    v.chute.visible = drop.state === 'falling';
+    v.beam.visible = drop.state !== 'claimed';
+    v.ring.visible = drop.state === 'landed';
+    v.lid.rotation.x = drop.state === 'claimed' ? -1.9 : 0;
+    // Red smoke flare while falling/landed so the whole beach sees it.
+    const now = performance.now();
+    if (drop.state !== 'claimed' && now - this.lastSupplyFlareAt > 140) {
+      this.lastSupplyFlareAt = now;
+      this.particles.spawnSmokePuff(drop.x, drop.y + 1.4, drop.z, 2);
     }
   }
 
@@ -1970,14 +2065,22 @@ export class BattleCrabsEngine {
           this.crabs.get(ev.shooterId)?.triggerRecoil();
         }
         const d = distToPlayer(ev.fromX, ev.fromZ);
-        const vol = Math.max(0.08, 1 - d / 65);
-        if (ev.weapon === 'shotgun') {
-          this.sound.playShotgunBlast(vol);
-        } else {
-          this.sound.playPistolShot(vol);
+        // Silenced pistol: audible only up close. Sniper: heard island-wide.
+        const vol =
+          ev.weapon === 'silenced'
+            ? Math.max(0, 1 - d / 18)
+            : ev.weapon === 'sniper'
+              ? Math.max(0.25, 1 - d / 110)
+              : Math.max(0.08, 1 - d / 65);
+        if (vol > 0.01) {
+          if (ev.weapon === 'shotgun') this.sound.playShotgunBlast(vol);
+          else if (ev.weapon === 'sniper') this.sound.playSniperShot(vol);
+          else if (ev.weapon === 'm16') this.sound.playM16Shot(vol);
+          else if (ev.weapon === 'silenced') this.sound.playSilencedShot(vol);
+          else this.sound.playPistolShot(vol);
         }
         if (d < 16 && ev.shooterId !== this.playerId) {
-          this.camShake = Math.min(0.45, this.camShake + (ev.weapon === 'shotgun' ? 0.25 : 0.14) * (1 - d / 16));
+          this.camShake = Math.min(0.45, this.camShake + (ev.weapon === 'shotgun' || ev.weapon === 'sniper' ? 0.25 : ev.weapon === 'silenced' ? 0.03 : 0.14) * (1 - d / 16));
         }
         // Bullet crack: shot segment passing close to (but not hitting) us.
         if (ev.shooterId !== this.playerId && this.selfState?.alive) {
@@ -2018,6 +2121,7 @@ export class BattleCrabsEngine {
         this.animals.get(ev.victimId)?.triggerHitFlinch();
 
         if (ev.attackerId === this.playerId) {
+          if ((ev.armorDamage ?? 0) > 0) this.sound.playArmorHit();
           this.sound.playShellCrack(ev.damage);
           if (ev.headshot) this.sound.playHeadshot();
           else this.sound.playHitmarker();
@@ -2133,6 +2237,12 @@ export class BattleCrabsEngine {
             ? 'blunderbuss shotgun'
             : ev.weapon === 'pistol'
             ? 'pirate pistol'
+            : ev.weapon === 'sniper'
+            ? 'sniper rifle'
+            : ev.weapon === 'm16'
+            ? 'M16'
+            : ev.weapon === 'silenced'
+            ? 'silenced pistol'
             : ev.weapon === 'knife'
             ? 'small knife'
             : ev.weapon === 'coconut'
@@ -2161,7 +2271,7 @@ export class BattleCrabsEngine {
           if (isSelfKiller) {
             this.callbacks.onBigBanner(
               ev.headshot ? 'HEADSHOT ELIMINATION!' : 'REAL PLAYER ELIMINATED!',
-              this.hint(`${ev.victimName ?? 'Rival Crab'} down! Hold [E] to hide your pistol!`, `${ev.victimName ?? 'Rival Crab'} down! Hold HIDE GUN to bury your pistol!`),
+              this.hint(`${ev.victimName ?? 'Rival Crab'} down! Hold [E] to hide your gun!`, `${ev.victimName ?? 'Rival Crab'} down! Hold HIDE GUN to bury it!`),
               'victory'
             );
           }
@@ -2169,6 +2279,9 @@ export class BattleCrabsEngine {
             this.clearConcussion();
             this.holdingBuryKey = false;
             this.holdingSmokeKey = false;
+            this.holdingSupplyKey = false;
+            this.mouseFireHeld = false;
+            this.isAiming = false;
             this.cancelCoconutAimLocal();
             const suicide = ev.killerId === this.playerId;
             this.killedByBanner = `Eliminated by ${ev.killerName} (${weaponWord})`;
@@ -2238,10 +2351,38 @@ export class BattleCrabsEngine {
           this.holdingLootKey = false;
           this.sound.playTreasureChime();
           this.callbacks.onBigBanner(
-            '+2 CLIPS · +1 SMOKE BOMB!',
-            this.hint('Treasure box looted — [R] reload · [G] smoke bomb (max 1).', 'Treasure box looted — ↻ reloads your pistol.'),
+            this.selfState?.crabClass === 'assassin' ? '+2 CLIPS · +1 SMOKE BOMB!' : '+1 MAG · +1 SMOKE BOMB!',
+            this.hint('Treasure box looted — [R] reload · [G] smoke bomb (max 1).', 'Treasure box looted — ↻ reloads your gun.'),
             'victory'
           );
+        }
+        break;
+      }
+
+      case 'supply_drop': {
+        this.sound.playSupplyDrop();
+        this.callbacks.onBigBanner(
+          '📦 SUPPLY DROP INBOUND!',
+          'Parachuting in with a red flare — full HP, armor and ammo. Hold [E] 6s to unpack!',
+          'victory'
+        );
+        this.callbacks.onFeedEvent('📦 Supply drop inbound! Follow the red flare/beam.', 'info');
+        break;
+      }
+
+      case 'supply_claimed': {
+        this.particles.spawnGoldenBurst(ev.x, ev.y + 1, ev.z);
+        this.particles.spawnConfetti(ev.x, ev.y + 1, ev.z, 50);
+        if (ev.crabId === this.playerId) {
+          this.holdingSupplyKey = false;
+          this.sound.playTreasureChime();
+          this.callbacks.onBigBanner(
+            '📦 FULLY RESTOCKED!',
+            'Full HP · 50 armor · full ammo. Now blend back in!',
+            'victory'
+          );
+        } else {
+          this.callbacks.onFeedEvent(`📦 ${ev.name} claimed the supply drop!`, 'info');
         }
         break;
       }
@@ -2818,6 +2959,7 @@ export class BattleCrabsEngine {
       const rollDepth = Math.max(0, -getTerrainHeight(this.px, this.pz));
       const rollSpeed =
         GAME_CONSTANTS.ROLL_SPEED *
+        classSpeedMultiplier(this.selfState.crabClass) *
         (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
         Math.max(0.6, 1 - rollDepth * 0.45);
       this.px += this.rollDirX * rollSpeed * dt;
@@ -2850,7 +2992,9 @@ export class BattleCrabsEngine {
           ? stickSpeedFactor(move.magnitude, GAME_CONSTANTS.BLEND_WALK_SPEED, GAME_CONSTANTS.WALK_SPEED)
           : 1;
       const speed =
-        baseSpeed * analogFactor * dirMult * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
+        baseSpeed * classSpeedMultiplier(this.selfState.crabClass) *
+        (this.isScoping ? 0.55 : 1) *
+        analogFactor * dirMult * wadeFactor * (buffed ? GAME_CONSTANTS.SMOKE_SPEED_MULTIPLIER : 1) *
         (this.coconutAiming ? GAME_CONSTANTS.COCONUT_AIM_MOVE_MULTIPLIER : 1);
       // Footsteps: distance-based scuttle steps with surface sound + puffs.
       if (this.grounded) {
@@ -2860,9 +3004,12 @@ export class BattleCrabsEngine {
           this.footstepAcc = 0;
           const gy = getTerrainHeight(this.px, this.pz);
           const surface = gy < 0.05 ? 'water' : gy > 2.6 ? 'grass' : 'sand';
-          this.sound.playFootstep(surface, this.isSprinting ? 1 : 0.7);
-          if (surface === 'water') this.particles.spawnWaterSplash(this.px, 0.02, this.pz, 3);
-          else if (surface === 'sand') this.particles.spawnSandPuff(this.px, gy, this.pz, 2, 0.55);
+          // Assassin: silent movement (no steps, no sand puffs).
+          if (this.selfState.crabClass !== 'assassin') {
+            this.sound.playFootstep(surface, this.isSprinting ? 1 : 0.7);
+            if (surface === 'water') this.particles.spawnWaterSplash(this.px, 0.02, this.pz, 3);
+            else if (surface === 'sand') this.particles.spawnSandPuff(this.px, gy, this.pz, 2, 0.55);
+          }
         }
       }
       // Concussion veer: movement direction wobbles while rattled.
@@ -3083,8 +3230,10 @@ export class BattleCrabsEngine {
       ((this.isSprinting ? 1 : 0) - this.sprintFovBlend) * Math.min(1, dt * 6);
     const sprintFov = this.sprintFovBlend * GAME_CONSTANTS.SPRINT_FOV_KICK_DEG;
     // Cigarette focus: slightly deeper ADS zoom while buffed.
-    const aimZoomFov =
-      -(20.0 + (this.smokeBuffed ? GAME_CONSTANTS.SMOKE_FOCUS_ADS_FOV_BONUS : 0)) * this.aimFactor;
+    // Scout scope: Battlefield-style magnification to ~12° FOV.
+    const aimZoomFov = this.isScoping
+      ? -(56 - GAME_CONSTANTS.SNIPER_SCOPE_FOV) * this.aimFactor
+      : -(20.0 + (this.smokeBuffed ? GAME_CONSTANTS.SMOKE_FOCUS_ADS_FOV_BONUS : 0)) * this.aimFactor;
     const targetFov = 56 + aimZoomFov + this.recoilFov + dizzyFov + sprintFov;
     if (Math.abs(this.env.camera.fov - targetFov) > 0.05) {
       this.env.camera.fov += (targetFov - this.env.camera.fov) * Math.min(1, dt * 14);
@@ -3104,8 +3253,15 @@ export class BattleCrabsEngine {
     if (Math.abs(deathTarget - this.deathCamT) < 0.001) this.deathCamT = deathTarget;
     const deathEase = this.deathCamT * this.deathCamT * (3 - 2 * this.deathCamT);
 
-    const effectiveYaw = this.camYaw + this.recoilYaw + dizzyYaw + concYaw;
-    const alivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch + concPitch, -1.26, 1.26);
+    // Scope breath sway (hold Shift while scoped to steady it).
+    const breathHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const swayAmp = this.isScoping && !this.reducedMotion
+      ? (breathHeld ? 0.0006 : this.crouchCover ? 0.0016 : 0.0032) * this.aimFactor
+      : 0;
+    const swayYaw = Math.sin(timeSec * 1.35) * swayAmp;
+    const swayPitch = Math.cos(timeSec * 1.05) * swayAmp * 0.8;
+    const effectiveYaw = this.camYaw + this.recoilYaw + dizzyYaw + concYaw + swayYaw;
+    const alivePitch = clamp(this.camPitch - this.recoilPitch + dizzyPitch + concPitch + swayPitch, -1.26, 1.26);
     // -1.08 rad pitch = looking up into the sky (see lookDirY below).
     const effectivePitch = alivePitch + (-1.08 - alivePitch) * deathEase;
 
@@ -3117,10 +3273,10 @@ export class BattleCrabsEngine {
 
     const rightX = Math.cos(effectiveYaw);
     const rightZ = -Math.sin(effectiveYaw);
-    const shoulderOffset = 1.05 * this.aimFactor;
+    const shoulderOffset = (this.isScoping ? 0.25 : 1.05) * this.aimFactor;
 
     const baseDist = (this.crouchCover ? 7.0 : 8.2) + (this.coconutAiming ? 2.4 : 0); // pull back to see the target
-    let dist = (baseDist - this.aimFactor * 3.3) * (1 - deathEase * 0.45);
+    let dist = (baseDist - this.aimFactor * (this.isScoping ? 6.4 : 3.3)) * (1 - deathEase * 0.45);
     // When looking steep upward into the sky, pull camera slightly closer to keep sand clearance crisp
     if (effectivePitch < -0.15) {
       const skyT = Math.min(1, (-effectivePitch - 0.15) / 1.05);
@@ -3175,7 +3331,7 @@ export class BattleCrabsEngine {
     if (!this.joined || !self?.alive || this.cinematicActive) {
       return { label: 'HIDE GUN', enabled: false, progress: 0 };
     }
-    const progress = Math.max(self.buryProgress, self.lootProgress, self.smokeProgress);
+    const progress = Math.max(self.buryProgress, self.lootProgress, self.smokeProgress, self.supplyProgress);
     if (this.isNearShotgun()) return { label: 'GRAB SHOTGUN', enabled: true, progress };
     if (this.isNearCoconut()) {
       return {
@@ -3185,9 +3341,10 @@ export class BattleCrabsEngine {
       };
     }
     if (this.nearGoldenToilet()) return { label: 'SIT 👑', enabled: true, progress };
+    if (this.isNearSupplyDrop()) return { label: 'HOLD · UNPACK 📦', enabled: true, progress };
     if (this.findNearestCigPack()) return { label: 'HOLD · SMOKE', enabled: true, progress };
     if (this.findNearestAmmoBox()) return { label: 'HOLD · LOOT', enabled: true, progress };
-    if (self.weapon === 'pistol' || self.weapon === 'shotgun') {
+    if (self.weapon !== 'hidden' && self.weapon !== 'knife') {
       return { label: 'HOLD · HIDE GUN', enabled: true, progress };
     }
     return { label: 'BLEND IN', enabled: false, progress };
@@ -3220,6 +3377,8 @@ export class BattleCrabsEngine {
       mutatorDesc: MUTATORS.find((m) => m.id === this.roundState?.mutator)?.desc ?? '',
       crouchedInCover: this.crouchCover,
       isAiming: this.isAiming,
+      isScoping: this.isScoping && this.aimFactor > 0.55,
+      nearSupplyDrop: this.isNearSupplyDrop(),
       staminaRatio: this.stamina / GAME_CONSTANTS.STAMINA_MAX,
       isSprinting: this.isSprinting,
       concussionIntensity: this.currentConcussion(now),
@@ -3251,7 +3410,7 @@ export class BattleCrabsEngine {
     // Touch FIRE held: repeat at weapon cooldown (only with ammo, so
     // an empty chamber does not spam dry-clicks/feed reminders).
     if (
-      this.touchFireHeld &&
+      (this.touchFireHeld || this.mouseFireHeld) &&
       this.selfState?.alive &&
       !this.coconutAiming &&
       (this.selfState.shotgunAmmo > 0 || this.selfState.ammo > 0)

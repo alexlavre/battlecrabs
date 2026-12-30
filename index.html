@@ -87,7 +87,7 @@
         <div class="status-badge" id="lobby-status-pill">Connecting to island...</div>
         <h1 class="game-title"><span class="title-accent">BATTLE</span>CRABS</h1>
         <p class="tagline">
-          Blend in with 135 beach crabs. 5-minute rounds: top scorer is crowned <b>KING CRAB</b>. Pull your hidden 5-shot pirate pistol — headshots kill instantly. Throw smoke bombs (<b>G</b>) to vanish, hold <b>H</b> and mouse-aim a cooking coconut bomb, chain killstreaks, and watch the sky: seagulls hunt the guilty.
+          Blend in with 25 beach crabs. Pick your class — <b>Scout</b> sniper, <b>Tank</b> M16 + armor, or <b>Assassin</b> silenced + camouflage. 5-minute rounds, top scorer is <b>KING CRAB</b>. A supply drop lands mid-round: full HP, armor and ammo if you dare unpack it. Watch the sky: seagulls hunt the guilty.
         </p>
 
         <form id="join-form" class="join-form">
@@ -125,6 +125,11 @@
             🎙️ Enable proximity voice
           </button>
           <span class="voice-note">Hold <b>Z</b> (or the mic button) to talk — only nearby crabs hear you. Mic is never on unless held.</span>
+        </div>
+
+        <div class="class-picker">
+          <div class="cosmetics-head"><span>CHOOSE YOUR CLASS</span></div>
+          <div id="class-picker" class="class-row" role="radiogroup" aria-label="Choose your class"></div>
         </div>
 
         <div class="cosmetics-picker">
@@ -165,7 +170,7 @@
       <div class="hud-top-left">
         <div class="glass-pill">
           <span class="dot-live"></span>
-          <span id="hud-counts">1P · 135 Crabs</span>
+          <span id="hud-counts">1P · 25 Crabs</span>
         </div>
         <button id="mute-btn" class="glass-btn" title="Toggle Sound">🔊</button>
         <button id="voice-mic-btn" class="glass-btn voice-hud-btn" title="Hold to talk (proximity voice, hold Z)" aria-label="Hold to talk">🎙️</button>
@@ -204,6 +209,21 @@
         <span class="ch-dot"></span>
       </div>
       <div id="hitmarker" class="hitmarker hidden"></div>
+      <!-- Scout scope: circular optic, black surround, mil-dot reticle -->
+      <div id="scope-overlay" class="scope-overlay hidden" aria-hidden="true">
+        <div class="scope-reticle">
+          <span class="scope-line scope-h"></span>
+          <span class="scope-line scope-v"></span>
+          <span class="scope-dot" style="left:38%"></span>
+          <span class="scope-dot" style="left:44%"></span>
+          <span class="scope-dot" style="left:56%"></span>
+          <span class="scope-dot" style="left:62%"></span>
+          <span class="scope-dot" style="top:38%"></span>
+          <span class="scope-dot" style="top:44%"></span>
+          <span class="scope-dot" style="top:56%"></span>
+          <span class="scope-dot" style="top:62%"></span>
+        </div>
+      </div>
       <!-- Hidden karma: flashes on animal kills, no counter anywhere -->
       <div id="karma-popup" class="karma-popup hidden">😈 -1 karma</div>
 
@@ -227,9 +247,14 @@
         <div id="interact-prompt" class="interact-prompt hidden"></div>
         <div id="cover-badge" class="cover-badge hidden"></div>
         <div id="exposed-warning" class="exposed-warning hidden">
-          PISTOL EXPOSED · Hold <b>[E]</b> (3s) to hide
+          GUN EXPOSED · Hold <b>[E]</b> (3s) to hide
         </div>
 
+        <div id="self-armor-wrap" class="self-armor-wrap hidden">
+          <span class="armor-label">🛡️</span>
+          <div class="armor-track"><div id="self-armor-fill" class="self-armor-fill"></div></div>
+          <span id="self-armor-num" class="armor-num">0</span>
+        </div>
         <div id="self-hp-wrap" class="self-hp-wrap hidden">
           <div id="self-hp-fill" class="self-hp-fill"></div>
         </div>
@@ -245,6 +270,7 @@
           <span id="smoke-count" class="throwable-chip">💨 [G] ×0</span>
           <span id="coconut-count" class="throwable-chip">🥥 [H] ×0</span>
           <span id="streak-chip" class="throwable-chip streak-chip hidden"></span>
+          <button type="button" id="class-chip" class="throwable-chip class-chip" title="Your class (tap between rounds to switch)">🥷 Assassin</button>
         </div>
 
         <div class="weapon-pill">
@@ -281,10 +307,11 @@
             <div class="help-row"><kbd>Left stick</kbd><span>Move — gentle push blends in, mid walks, edge sprints</span></div>
             <div class="help-row"><kbd>Drag right</kbd><span>Look / aim camera</span></div>
             <div class="help-row"><kbd>FIRE</kbd><span>Shoot (hold to keep firing, slide to fine-aim) · knife when empty</span></div>
-            <div class="help-row"><kbd>ADS</kbd><span>Toggle zoom aim</span></div>
+            <div class="help-row"><kbd>ADS / SCOPE</kbd><span>Toggle zoom aim — Scout gets a full sniper scope</span></div>
             <div class="help-row"><kbd>ROLL</kbd><span>Dodge-roll (tap in the green to dodge a seagull!)</span></div>
             <div class="help-row"><kbd>BURROW</kbd><span>Hide under sand — sure seagull escape</span></div>
-            <div class="help-row"><kbd>HOLD button</kbd><span>Hide gun / loot / smoke (keep holding, 3s)</span></div>
+            <div class="help-row"><kbd>HOLD button</kbd><span>Hide gun / loot / smoke (3s) · unpack supply crate (6s, damage interrupts)</span></div>
+            <div class="help-row"><kbd>📦 Classes</kbd><span>Scout: 1-shot sniper + scope · Tank: full-auto M16, 25 armor, slower · Assassin: silent steps, silenced pistol, crouch = camouflage. Supply drop at 2:30 left: full HP + 50 armor + full ammo.</span></div>
             <div class="help-row"><kbd>↻</kbd><span>Reload (triple-tap by the wreck… something happens)</span></div>
             <div class="help-row"><kbd>🥥</kbd><span>While carrying: hold, slide to aim the target, release to throw. 3s cook!</span></div>
             <div class="help-row"><kbd>🎙️ Hold</kbd><span>Proximity voice: hold the mic button to talk — only nearby crabs hear you, quieter with distance. Dead crabs hear faintly and cannot talk.</span></div>
@@ -296,12 +323,13 @@
             <div class="help-row"><kbd>Space</kbd><span>Jump</span></div>
             <div class="help-row"><kbd>Hold Shift</kbd><span>Sprint (3s stamina · eat near seaweed/starfish to recharge fast!)</span></div>
             <div class="help-row"><kbd>Tap Shift / V</kbd><span>Directional Dodge-Roll (i-frames · roll at the last instant to dodge a locked seagull!)</span></div>
-            <div class="help-row"><kbd>C</kbd><span>Take Cover / Crouch behind rocks &amp; inside plants</span></div>
-            <div class="help-row"><kbd>Left Click</kbd><span>Shoot Pistol (5/clip · headshot = instant KO, body 2-hit, limbs 4-hit) / Shotgun / Knife</span></div>
-            <div class="help-row"><kbd>Hold Right Click</kbd><span>Zoom / Aim Down Sights (precision aim)</span></div>
-            <div class="help-row"><kbd>R</kbd><span>Reload Pistol (uses 1 clip · 1.5s)</span></div>
+            <div class="help-row"><kbd>C</kbd><span>Take Cover / Crouch — Assassin camouflage: near-invisible still, shimmering when moving</span></div>
+            <div class="help-row"><kbd>Left Click</kbd><span>Shoot class weapon (hold for Tank M16 full-auto) / Shotgun / Knife. Scout sniper = 1-shot kill through armor · Assassin silenced pistol: headshot KO, body 2-hit · M16: 12 dmg, 30+1 mags</span></div>
+            <div class="help-row"><kbd>Hold Right Click</kbd><span>Zoom / ADS — Scout: sniper scope (breath sway, hold Shift to steady)</span></div>
+            <div class="help-row"><kbd>R</kbd><span>Reload class weapon (uses 1 mag/clip)</span></div>
             <div class="help-row"><kbd>F</kbd><span>Small Knife Slash (3-hit KO, close range)</span></div>
-            <div class="help-row"><kbd>Hold E</kbd><span>Hide Gun (3s) · Loot Treasure Box (3s, +2 clips, +1 smoke bomb)</span></div>
+            <div class="help-row"><kbd>Hold E</kbd><span>Hide Gun (3s) · Loot Treasure Box (3s, ammo + smoke) · Unpack Supply Crate (6s: full HP, 50 armor, full ammo — damage interrupts!)</span></div>
+            <div class="help-row"><kbd>🛡️ Armor</kbd><span>Armor absorbs damage before HP (100+50 = 150%). Tank starts with 25, supply drop gives 50. Sniper, kraken, volcano direct hit and coconut point-blank pierce it. Armor never regenerates.</span></div>
             <div class="help-row"><kbd>Press E</kbd><span>Grab rare Island Shotgun pickup</span></div>
             <div class="help-row"><kbd>Q / B</kbd><span>Burrow under sand (only sure seagull escape — they home in! Full HP → 10 HP, wounded → dead)</span></div>
             <div class="help-row"><kbd>G</kbd><span>Throw smoke bomb (0 on spawn · loot a treasure box to carry 1 · bury your gun inside it!)</span></div>

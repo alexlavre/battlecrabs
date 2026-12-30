@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GAME_CONSTANTS, SHELL_COLORS } from '../../shared/constants';
 import type { CrabActionState, WeaponVisualState } from '../../shared/protocol';
+import type { CrabClassId } from '../../shared/constants';
 import { buildBlunderbussShotgunModel, buildCoconutVisual } from './pickupsMesh';
 import {
   addToonOutline,
@@ -107,6 +108,66 @@ function buildFlintlockPistol(): THREE.Group {
   hammer.rotation.x = -0.35;
 
   g.add(grip, stock, barrel, muzzle, pommel, hammer);
+  return g;
+}
+
+const gunDarkMat = createStylizedMaterial(0x22262e, { roughness: 0.35, metalness: 0.8 });
+const gunOliveMat = createStylizedMaterial(0x4a5238, { roughness: 0.6, metalness: 0.3 });
+
+/** Scout sniper rifle: long barrel, scope tube, bipod-ish stock. */
+function buildSniperRifle(): THREE.Group {
+  const g = new THREE.Group();
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.2, 0.72), gunOliveMat);
+  stock.position.set(0, -0.02, -0.22);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 1.35, 8), gunDarkMat);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.1, 0.55);
+  const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.16, 8), gunDarkMat);
+  muzzle.rotation.x = Math.PI / 2;
+  muzzle.position.set(0, 0.1, 1.24);
+  const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.42, 8), gunDarkMat);
+  scope.rotation.x = Math.PI / 2;
+  scope.position.set(0, 0.24, 0.02);
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 8),
+    new THREE.MeshBasicMaterial({ color: 0x7fd4ff }));
+  lens.rotation.x = Math.PI / 2;
+  lens.position.set(0, 0.24, 0.24);
+  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.24, 0.16), gunDarkMat);
+  mag.position.set(0, -0.16, 0.12);
+  mag.rotation.x = 0.25;
+  g.add(stock, barrel, muzzle, scope, lens, mag);
+  return g;
+}
+
+/** Tank M16: boxy receiver, carry handle, curved mag, handguard. */
+function buildM16(): THREE.Group {
+  const g = new THREE.Group();
+  const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, 0.62), gunDarkMat);
+  receiver.position.set(0, 0.02, 0.05);
+  const handguard = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.55, 8), gunOliveMat);
+  handguard.rotation.x = Math.PI / 2;
+  handguard.position.set(0, 0.06, 0.58);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.4, 6), gunDarkMat);
+  barrel.rotation.x = Math.PI / 2;
+  barrel.position.set(0, 0.06, 1.0);
+  const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.1, 0.4), gunDarkMat);
+  handle.position.set(0, 0.18, 0.02);
+  const mag = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.34, 0.15), gunDarkMat);
+  mag.position.set(0, -0.2, 0.18);
+  mag.rotation.x = 0.35;
+  const stock = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.16, 0.4), gunOliveMat);
+  stock.position.set(0, -0.01, -0.42);
+  g.add(receiver, handguard, barrel, handle, mag, stock);
+  return g;
+}
+
+/** Assassin silenced pistol: flintlock silhouette + fat suppressor. */
+function buildSilencedPistol(): THREE.Group {
+  const g = buildFlintlockPistol();
+  const suppressor = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.5, 10), gunDarkMat);
+  suppressor.rotation.x = Math.PI / 2;
+  suppressor.position.set(0, 0.11, 0.85);
+  g.add(suppressor);
   return g;
 }
 
@@ -399,6 +460,10 @@ export class CrabVisual {
   private readonly leftLegs: LegRig[] = [];
   private readonly rightLegs: LegRig[] = [];
   private readonly pistolInClaw: THREE.Group;
+  private readonly sniperInClaw: THREE.Group;
+  private readonly m16InClaw: THREE.Group;
+  private readonly silencedInClaw: THREE.Group;
+  private readonly tankPlates: THREE.Group;
   private readonly shotgunInClaw: THREE.Group;
   private readonly knifeInClaw: THREE.Group;
   private readonly cigaretteInClaw: THREE.Group;
@@ -413,7 +478,7 @@ export class CrabVisual {
   private chatSprite: THREE.Sprite | null = null;
   private currentChatText = '';
 
-  // Distance LOD (perf): a crab is ~34 visible meshes, so 136 crabs is
+  // Distance LOD (perf): a crab is ~34 visible meshes, so 25 NPC crabs is
   // ~4,600 draw calls + shadow casters. Beyond ~42 units the small parts
   // (eyes, ridges, belly, pincers, legs) are sub-pixel anyway, so the engine
   // hides them and update() skips leg/body animation. Shell, claw bulbs,
@@ -457,6 +522,12 @@ export class CrabVisual {
   public isDevil = false;
   public isCoffee = false;
   public konamiShades = false;
+  public crabClass: CrabClassId = 'assassin';
+  public camo = false; // assassin crouch camouflage (server flag)
+  public armor = 0;
+  private camoApplied = false;
+  private camoMats: Array<{ mesh: THREE.Mesh; orig: THREE.Material | THREE.Material[]; clone: THREE.Material }> = [];
+  private renderedArmor = -1;
   private ownShellMat: THREE.MeshStandardMaterial;
   private hatGroup: THREE.Group | null = null;
   private crownGroup: THREE.Group | null = null;
@@ -555,6 +626,35 @@ export class CrabVisual {
     this.shotgunInClaw.scale.setScalar(1.22);
     this.shotgunInClaw.visible = false;
     this.rightClaw.add(this.shotgunInClaw);
+
+    // Class weapons (Scout sniper / Tank M16 / Assassin silenced)
+    this.sniperInClaw = buildSniperRifle();
+    this.sniperInClaw.position.set(0.06, 0.18, 0.3);
+    this.sniperInClaw.scale.setScalar(1.25);
+    this.sniperInClaw.visible = false;
+    this.rightClaw.add(this.sniperInClaw);
+    this.m16InClaw = buildM16();
+    this.m16InClaw.position.set(0.06, 0.16, 0.32);
+    this.m16InClaw.scale.setScalar(1.2);
+    this.m16InClaw.visible = false;
+    this.rightClaw.add(this.m16InClaw);
+    this.silencedInClaw = buildSilencedPistol();
+    this.silencedInClaw.position.set(0.08, 0.14, 0.42);
+    this.silencedInClaw.scale.setScalar(1.3);
+    this.silencedInClaw.visible = false;
+    this.rightClaw.add(this.silencedInClaw);
+    // Tank shell plates (class tell, visible even with gun buried)
+    this.tankPlates = new THREE.Group();
+    for (const [px, pz, ry] of [[-0.42, 0.1, 0.5], [0.42, 0.1, -0.5], [0, -0.42, 0]] as const) {
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.1, 0.62),
+        createStylizedMaterial(0x5a6470, { roughness: 0.35, metalness: 0.85 }));
+      plate.position.set(px, 0.36, pz);
+      plate.rotation.y = ry;
+      plate.rotation.z = px * 0.55;
+      this.tankPlates.add(plate);
+    }
+    this.tankPlates.visible = false;
+    this.bodyPivot.add(this.tankPlates);
 
     // Small Pirate Knife
     this.knifeInClaw = buildSmallKnife();
@@ -760,6 +860,53 @@ export class CrabVisual {
     }
   }
 
+  /**
+   * Assassin camouflage: predator-style translucency. Materials are
+   * swapped for per-crab transparent clones while active (shared
+   * materials must never fade for everyone). Still = near-invisible,
+   * moving = visible shimmer/disturbance. Local player stays readable.
+   */
+  private updateCamo(time: number, isLocalPlayer: boolean): void {
+    if (this.camo && !this.camoApplied) {
+      this.camoApplied = true;
+      this.bodyPivot.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh) return;
+        const orig = mesh.material as THREE.Material;
+        if (Array.isArray(orig)) return;
+        const clone = orig.clone() as THREE.MeshStandardMaterial;
+        clone.transparent = true;
+        clone.depthWrite = false;
+        mesh.material = clone;
+        this.camoMats.push({ mesh, orig, clone });
+      });
+    } else if (!this.camo && this.camoApplied) {
+      this.camoApplied = false;
+      for (const e of this.camoMats) {
+        e.mesh.material = e.orig;
+        e.clone.dispose();
+      }
+      this.camoMats = [];
+    }
+    if (this.camoApplied) {
+      const moving = Math.min(1, this.smoothSpeed / 3.2);
+      const shimmer = 0.5 + 0.5 * Math.sin(time * 9 + this.animPhase);
+      const opacity = isLocalPlayer
+        ? 0.55
+        : 0.14 + moving * 0.26 + shimmer * 0.05;
+      for (const e of this.camoMats) {
+        const m = e.clone as THREE.MeshStandardMaterial;
+        m.opacity = opacity;
+        if (m.emissive) m.emissive.setRGB(0.02, 0.1 * shimmer, 0.12 * shimmer);
+      }
+      if (!isLocalPlayer) {
+        if (this.hpSprite) this.hpSprite.visible = false;
+        if (this.chatSprite) this.chatSprite.visible = false;
+        this.groundShadow.visible = false;
+      }
+    }
+  }
+
   public setScale(scale: number): void {
     if (Math.abs(this.scale - scale) > 0.01) {
       this.scale = scale;
@@ -770,16 +917,18 @@ export class CrabVisual {
   /**
    * Shows a clean floating HP bar above the crab whenever it has taken damage (hp < maxHp).
    */
-  public setHealth(hp: number, maxHp: number): void {
+  public setHealth(hp: number, maxHp: number, armor = 0): void {
     this.hp = hp;
     this.maxHp = maxHp;
+    this.armor = armor;
 
-    const showBar = hp < maxHp && hp > 0;
+    const showBar = (hp < maxHp || armor > 0) && hp > 0;
     if (!showBar) {
       if (this.hpSprite) {
         this.hpSprite.visible = false;
       }
       this.renderedHp = hp;
+      this.renderedArmor = armor;
       return;
     }
 
@@ -802,8 +951,9 @@ export class CrabVisual {
     }
 
     this.hpSprite.visible = true;
-    if (this.renderedHp !== hp && this.hpCanvas && this.hpTex) {
+    if ((this.renderedHp !== hp || this.renderedArmor !== armor) && this.hpCanvas && this.hpTex) {
       this.renderedHp = hp;
+      this.renderedArmor = armor;
       const ctx = this.hpCanvas.getContext('2d')!;
       ctx.clearRect(0, 0, 160, 28);
 
@@ -819,6 +969,12 @@ export class CrabVisual {
       ctx.fillStyle = fillColor;
       roundRect(ctx, 8, 8, fillW, 12, 5);
       ctx.fill();
+      // Armor segment: blue bar above HP (50 armor = half the track).
+      if (armor > 0) {
+        ctx.fillStyle = '#57b6ff';
+        roundRect(ctx, 8, 5, Math.max(6, Math.round(144 * Math.min(1, armor / 50))), 4, 2);
+        ctx.fill();
+      }
 
       // Crisp subtle border
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
@@ -969,7 +1125,12 @@ export class CrabVisual {
     const isBurying = this.state === 'bury_gun';
     const fullyUnderground = this.burrowDepth > 0.72;
     this.pistolInClaw.visible = this.weapon === 'pistol' && !isBurying && !fullyUnderground;
+    this.sniperInClaw.visible = this.weapon === 'sniper' && !isBurying && !fullyUnderground;
+    this.m16InClaw.visible = this.weapon === 'm16' && !isBurying && !fullyUnderground;
+    this.silencedInClaw.visible = this.weapon === 'silenced' && !isBurying && !fullyUnderground;
     this.shotgunInClaw.visible = this.weapon === 'shotgun' && !isBurying && !fullyUnderground;
+    this.tankPlates.visible = this.crabClass === 'tank' && !fullyUnderground;
+    this.updateCamo(time, isLocalPlayer);
     this.knifeInClaw.visible = (this.weapon === 'knife' || this.slashAnim > 0.05) && !fullyUnderground;
     this.cigaretteInClaw.visible =
       (this.state === 'smoking' || this.smokeBuffed) && !fullyUnderground;
@@ -999,7 +1160,8 @@ export class CrabVisual {
       );
     }
 
-    this.droppedPistol.visible = isBurying && this.weapon !== 'shotgun';
+    this.droppedPistol.visible = isBurying && this.weapon !== 'shotgun' && this.weapon !== 'sniper' && this.weapon !== 'm16';
+    if (isBurying && (this.weapon === 'sniper' || this.weapon === 'm16')) this.droppedShotgun.visible = true;
     this.droppedShotgun.visible = isBurying && this.weapon === 'shotgun';
     this.buryMound.visible = isBurying;
     if (isBurying) {

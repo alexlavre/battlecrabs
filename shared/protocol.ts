@@ -1,3 +1,6 @@
+import { CRAB_CLASSES } from './constants.js';
+import type { CrabClassId } from './constants.js';
+
 export type CrabActionState =
   | 'idle'
   | 'walk'
@@ -19,7 +22,9 @@ export type CrabActionState =
   | 'sit'
   | 'dead';
 
-export type WeaponVisualState = 'hidden' | 'pistol' | 'shotgun' | 'knife';
+export type WeaponVisualState =
+  | 'hidden' | 'pistol' | 'shotgun' | 'knife'
+  | 'sniper' | 'm16' | 'silenced';
 
 /** Server-side projectile hit zone on a crab (knife/seagull have no zones). */
 export type HitZone = 'head' | 'body' | 'limb';
@@ -27,7 +32,7 @@ export type HitZone = 'head' | 'body' | 'limb';
 // ---------------------------------------------------------------------------
 // Compact snapshot wire encoding (perf).
 //
-// A full snapshot is 135 NPCs + players at 20Hz. As keyed JSON objects that
+// A full snapshot is 25 NPCs + players at 20Hz. As keyed JSON objects that
 // was ~21KB per snapshot (~414KB/s per client), 96% of it crab objects whose
 // keys alone were ~half the bytes. On the wire each crab is therefore a
 // positional tuple with enum states as small ints; client/network.ts decodes
@@ -50,11 +55,14 @@ export const CRAB_STATE_ORDER: CrabActionState[] = [
   'idle', 'walk', 'panic', 'jump', 'roll', 'cover', 'dig', 'talk', 'wade',
   'bury_gun', 'loot_box', 'smoking', 'burrowed', 'knife_slash', 'parachuting', 'dance', 'salute', 'sit', 'dead',
 ];
-export const WEAPON_STATE_ORDER: WeaponVisualState[] = ['hidden', 'pistol', 'shotgun', 'knife'];
+export const WEAPON_STATE_ORDER: WeaponVisualState[] = [
+  'hidden', 'pistol', 'shotgun', 'knife', 'sniper', 'm16', 'silenced',
+];
 
 export type CrabWire = [
   string, number, number, number, number, number, number, number, number, number, number,
   (string | undefined)?,
+  (number | undefined)?, // armor pool (players)
 ];
 // [id, x, y, z, rotY, available(0|1)] — shipwreck cigarette packs (easter egg)
 export type CigarettePackWire = [string, number, number, number, number, number];
@@ -63,7 +71,7 @@ export type SeagullWire = [string, number, number, number, number, number, numbe
 // [id, x, y, z, rotY]
 export type AmmoBoxWire = [string, number, number, number, number];
 // [id, name, playerKills, npcKills, score, alive(0|1), respects]
-export type LeaderboardWire = [string, string, number, number, number, number, number?];
+export type LeaderboardWire = [string, string, number, number, number, number, number?, number?];
 // Meme-egg snapshot state: [raveEndsInMs, goldenToiletAvailable(0|1)]
 export type MemeWire = [number, number];
 // [id, kindIdx(0=smoke bomb,1=coconut), x, y, z] — airborne/landed throwables
@@ -139,6 +147,9 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     isCoffee: ((c[10] ?? 0) & 32768) === 32768,
     konamiShades: ((c[10] ?? 0) & 65536) === 65536,
     voiceSpeaking: ((c[10] ?? 0) & 131072) === 131072,
+    crabClass: CRAB_CLASSES[((c[10] ?? 0) >> 18) & 3]?.id ?? 'assassin',
+    camo: ((c[10] ?? 0) & 1048576) === 1048576,
+    armor: c[12] ?? 0,
     chatText: c[11],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
@@ -158,6 +169,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     ? (raw.leaderboard as LeaderboardWire[]).map((e) => ({
         id: e[0], name: e[1], playerKills: e[2], npcKills: e[3], score: e[4], alive: e[5] === 1,
         respects: e[6] ?? 0,
+        crabClass: CRAB_CLASSES[e[7] ?? 2]?.id ?? 'assassin',
       }))
     : undefined;
   const projectiles: ProjectileSnapshot[] = ((raw.projectiles ?? []) as ProjectileWire[]).map(
@@ -204,6 +216,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     smokeClouds,
     parrots,
     volcano,
+    supplyDrop: raw.supplyDrop ?? null,
     meme: {
       raveEndsInMs: (raw.meme as MemeWire | undefined)?.[0] ?? 0,
       toiletAvailable: ((raw.meme as MemeWire | undefined)?.[1] ?? 1) === 1,
@@ -230,6 +243,12 @@ export interface CrabSnapshot {
   maxHp: number;
   state: CrabActionState;
   weapon: WeaponVisualState;
+  /** Bits 18-19 of wire flags. */
+  crabClass: CrabClassId;
+  /** Bit 20: assassin crouch camouflage active. */
+  camo: boolean;
+  /** Armor pool 0..50 (wire element 12, players only). */
+  armor: number;
   buryProgress: number;
   /** Easter-egg cigarette buff active: cigarette visible in the claw. */
   smokeBuffed: boolean;
@@ -274,6 +293,7 @@ export interface LeaderboardEntry {
   alive: boolean;
   /** [F] respects paid this round (podium bragging rights). */
   respects: number;
+  crabClass?: CrabClassId;
 }
 
 export interface MemeSnapshot {
@@ -360,6 +380,15 @@ export interface ShotgunPickupSnapshot {
   z: number;
 }
 
+export interface SupplyDropSnapshot {
+  x: number; y: number; z: number;
+  state: 'falling' | 'landed' | 'claimed';
+  /** 0..1 fall progress (1 once landed). */
+  fallProgress: number;
+  /** Name of the player unpacking / who claimed it, if any. */
+  claimerName?: string;
+}
+
 export interface SelfPlayerState {
   id: string;
   name: string;
@@ -373,6 +402,13 @@ export interface SelfPlayerState {
   reloadProgress: number;
   shotgunAmmo: number;
   weapon: WeaponVisualState;
+  crabClass: CrabClassId;
+  armor: number;
+  maxArmor: number;
+  /** 0..1 supply-crate unpack channel progress. */
+  supplyProgress: number;
+  /** Class reload duration (ms) so the HUD timer is exact. */
+  reloadMs: number;
   buryProgress: number;
   lootProgress: number;
   smokeProgress: number;
@@ -402,7 +438,7 @@ export interface SelfPlayerState {
 export interface ShotEvent {
   type: 'shot';
   shooterId: string;
-  weapon: 'pistol' | 'shotgun';
+  weapon: 'pistol' | 'shotgun' | 'sniper' | 'm16' | 'silenced';
   fromX: number;
   fromY: number;
   fromZ: number;
@@ -427,7 +463,7 @@ export interface HitEvent {
   victimId: string;
   victimIsPlayer: boolean;
   attackerId: string;
-  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano';
+  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano' | 'sniper' | 'm16' | 'silenced';
   damage: number;
   hpRemaining: number;
   x: number;
@@ -437,6 +473,9 @@ export interface HitEvent {
   zone?: HitZone;
   /** True when a head-zone hit landed (pistol headshot / shotgun head pellet). */
   headshot?: boolean;
+  /** Portion absorbed by armor pool (blue sparks). */
+  armorDamage?: number;
+  armorRemaining?: number;
   /** Victim was an animal (parrot/seagull/wildlife): -1 karma on kill. */
   animal?: 'parrot' | 'seagull' | AnimalKind;
   /** Attack direction (attacker -> victim) for directional blood spray. */
@@ -453,7 +492,7 @@ export interface KillEvent {
   victimScale: number;
   killerId: string;
   killerName: string;
-  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano';
+  weapon: 'pistol' | 'shotgun' | 'knife' | 'seagull' | 'coconut' | 'kraken' | 'volcano' | 'sniper' | 'm16' | 'silenced';
   /** Points awarded for this kill (incl. streak bonus / mutator). */
   points?: number;
   /** Killer's current killstreak after this kill. */
@@ -464,6 +503,9 @@ export interface KillEvent {
   devilBounty?: boolean;
   /** Killing blow struck the head zone. */
   headshot?: boolean;
+  /** Portion absorbed by armor pool (blue sparks). */
+  armorDamage?: number;
+  armorRemaining?: number;
   /** Victim was an animal (parrot/seagull/wildlife): 0 points, -1 karma. */
   animal?: 'parrot' | 'seagull' | AnimalKind;
   /** Victim was the Monday coffee crab: 0 points, -2 karma. He just wanted coffee. */
@@ -489,6 +531,21 @@ export interface BuryCompleteEvent {
 export interface BoxLootedEvent {
   type: 'box_looted';
   crabId: string;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SupplyDropEvent {
+  type: 'supply_drop';
+  x: number;
+  z: number;
+}
+
+export interface SupplyClaimedEvent {
+  type: 'supply_claimed';
+  crabId: string;
+  name: string;
   x: number;
   y: number;
   z: number;
@@ -748,6 +805,8 @@ export type GameEffectEvent =
   | KillEvent
   | BuryCompleteEvent
   | BoxLootedEvent
+  | SupplyDropEvent
+  | SupplyClaimedEvent
   | SmokeCompleteEvent
   | ShotgunPickedEvent
   | SeagullSwoopEvent
@@ -837,6 +896,7 @@ export type ServerMessage =
       parrots: ParrotSnapshot[];
       volcano: VolcanoSnapshot;
       meme: MemeSnapshot;
+  supplyDrop: SupplyDropSnapshot | null;
       round: RoundState;
       roster: RosterEntry[];
       self?: SelfPlayerState;
@@ -855,6 +915,7 @@ export type ClientMessage =
       shellIdx?: number;
       hatIdx?: number;
       mutator?: string;
+      crabClass?: string;
     }
   | {
       type: 'throw';
@@ -922,6 +983,9 @@ export type ClientMessage =
   | {
       type: 'loot_cancel';
     }
+  | { type: 'supply_start' }
+  | { type: 'supply_cancel' }
+  | { type: 'set_class'; crabClass: string }
   | {
       type: 'smoke_start';
       packId: string;

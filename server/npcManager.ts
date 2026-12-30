@@ -30,6 +30,8 @@ export interface NpcCrab {
   chatUntil: number;
   respawnAt: number;
   golden?: boolean;
+  /** Scale before golden transformation (restored after). */
+  preGoldenScale?: number;
   /** Monday coffee crab (meme egg): one tired NPC by the wreck. */
   coffee?: boolean;
   homeX?: number;
@@ -274,20 +276,44 @@ export class NpcManager {
     return alive[Math.floor(Math.random() * alive.length)];
   }
 
-  /** Golden crab event: one fast, shiny NPC that flees players. */
+  /**
+   * Golden crab event: temporarily transforms one existing regular NPC
+   * (total NPC count stays 25 including coffee + golden). Falls back
+   * to any regular NPC if none are alive on land.
+   */
   public spawnGolden(): NpcCrab {
-    const npc = this.spawnNpc(false);
+    const candidates = this.npcList.filter(
+      (n) => !n.coffee && !n.golden && n.state !== 'dead'
+    );
+    const npc =
+      candidates[Math.floor(Math.random() * candidates.length)] ??
+      this.npcList.find((n) => !n.coffee) ??
+      this.spawnNpc(false);
+    npc.preGoldenScale = npc.scale;
     npc.golden = true;
     npc.scale = 1.12;
+    npc.hp = npc.maxHp;
     npc.speed = GAME_CONSTANTS.GOLDEN_SPEED;
     npc.state = 'walk';
-    this.npcList.push(npc);
+    npc.chatText = undefined;
+    npc.talkPartnerId = null;
     return npc;
   }
 
+  /** Golden event over (caught or expired): back to a regular NPC. */
   public removeGolden(id: string): void {
-    this.npcs.delete(id);
-    this.npcList = this.npcList.filter((n) => n.id !== id);
+    const npc = this.npcs.get(id);
+    if (!npc) return;
+    npc.golden = false;
+    if (npc.preGoldenScale) npc.scale = npc.preGoldenScale;
+    npc.preGoldenScale = undefined;
+    if (npc.state === 'dead') {
+      // Caught: respawn as a regular crab after the normal delay.
+      npc.respawnAt = Date.now() + GAME_CONSTANTS.NPC_RESPAWN_DELAY_MS;
+    } else {
+      npc.state = 'idle';
+      npc.stateTimer = 1.5;
+    }
   }
 
   /** Coconut blast stampede: everyone in radius sprints directly away. */

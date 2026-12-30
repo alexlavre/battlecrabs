@@ -195,6 +195,103 @@ export class SoundManager {
     osc.stop(now + 0.4);
   }
 
+  /** Scout sniper: huge crack + long beach echo tail. */
+  public playSniperShot(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.05, Math.min(1, volume));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(2400, now);
+    filter.frequency.exponentialRampToValueAtTime(140, now + 0.8);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.85 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.1 * v, now + 0.25);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 1.0);
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(26, now + 0.4);
+    og.gain.setValueAtTime(0.7 * v, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    osc.connect(og); og.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.47);
+  }
+
+  /** Tank M16: short automatic crack, repeats at 8/s. */
+  public playM16Shot(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.05, Math.min(1, volume));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1900, now);
+    filter.frequency.exponentialRampToValueAtTime(500, now + 0.09);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.34 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.12);
+  }
+
+  /** Assassin silenced pistol: soft thwip, only audible up close. */
+  public playSilencedShot(volume = 1): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const v = Math.max(0.03, Math.min(1, volume));
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(220, now + 0.09);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.22 * v, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+    noise.connect(filter); filter.connect(ng); ng.connect(this.ctx.destination);
+    noise.start(now); noise.stop(now + 0.11);
+  }
+
+  /** Armor absorbed a hit: metallic clink. */
+  public playArmorHit(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(2600, now);
+    osc.frequency.exponentialRampToValueAtTime(1700, now + 0.06);
+    g.gain.setValueAtTime(0.07, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(g); g.connect(this.ctx.destination);
+    osc.start(now); osc.stop(now + 0.09);
+  }
+
+  /** Supply drop inbound: distant plane-ish drone + flare pop. */
+  public playSupplyDrop(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [392, 523.25, 659.25].forEach((freq, idx) => {
+      if (!this.ctx) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.14;
+      osc.frequency.setValueAtTime(freq, t);
+      g.gain.setValueAtTime(0.14, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+      osc.connect(g); g.connect(this.ctx.destination);
+      osc.start(t); osc.stop(t + 0.42);
+    });
+  }
+
   public playTreasureChime(): void {
     if (this.muted || !this.ctx) return;
     const now = this.ctx.currentTime;

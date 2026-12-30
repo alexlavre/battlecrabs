@@ -279,3 +279,105 @@ export function buildSmokeBombVisual(): THREE.Group {
   g.add(body, band, pin);
   return g;
 }
+
+/**
+ * Supply drop crate: military crate under a striped parachute, red
+ * flare glow, landing ring and a sky beam so the whole beach can
+ * race for it. Lid flips open once claimed (engine animates).
+ */
+export function buildSupplyCrateVisual(): {
+  group: THREE.Group;
+  ring: THREE.Mesh;
+  beam: THREE.Mesh;
+  lid: THREE.Group;
+  chute: THREE.Group;
+} {
+  const group = new THREE.Group();
+  const crateMat = createStylizedMaterial(0x4a5a3a, { roughness: 0.7 });
+  const crateDark = createStylizedMaterial(0x33402a, { roughness: 0.75 });
+  const strapMat = createStylizedMaterial(0xd94f3d, { roughness: 0.55 });
+
+  const base = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.05, 1.7), crateMat);
+  base.position.y = 0.55;
+  base.castShadow = true;
+  base.receiveShadow = true;
+  group.add(base);
+  for (const sx of [-0.55, 0.55]) {
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.18, 1.1, 1.74), strapMat);
+    strap.position.set(sx, 0.55, 0);
+    group.add(strap);
+  }
+  const cross = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.16, 0.06),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  cross.position.set(0, 0.62, 0.87);
+  const cross2 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.5, 0.06),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }));
+  cross2.position.set(0, 0.62, 0.87);
+  group.add(cross, cross2);
+
+  const lid = new THREE.Group();
+  lid.position.set(0, 1.08, -0.85);
+  const lidMesh = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.16, 1.78), crateDark);
+  lidMesh.position.set(0, 0.08, 0.85);
+  lidMesh.castShadow = true;
+  lid.add(lidMesh);
+  group.add(lid);
+
+  // Parachute canopy + strings (hidden once landed).
+  const chute = new THREE.Group();
+  const canopy = new THREE.Mesh(
+    new THREE.SphereGeometry(2.3, 14, 7, 0, Math.PI * 2, 0, Math.PI * 0.48),
+    createStylizedMaterial(0xd94f3d, { roughness: 0.8 })
+  );
+  canopy.scale.y = 0.55;
+  canopy.position.y = 3.4;
+  chute.add(canopy);
+  const canopyBand = new THREE.Mesh(
+    new THREE.SphereGeometry(2.32, 14, 3, 0, Math.PI * 2, Math.PI * 0.36, Math.PI * 0.12),
+    createStylizedMaterial(0xf4efe4, { roughness: 0.8 })
+  );
+  canopyBand.scale.y = 0.55;
+  canopyBand.position.y = 3.4;
+  chute.add(canopyBand);
+  const stringMat = new THREE.MeshBasicMaterial({ color: 0x333333 });
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rim = new THREE.Vector3(Math.cos(a) * 2.15, 3.15, Math.sin(a) * 2.15);
+    const anchor = new THREE.Vector3(Math.cos(a) * 0.7, 1.1, Math.sin(a) * 0.7);
+    const dir = anchor.clone().sub(rim);
+    const len = dir.length();
+    const str = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, len, 4), stringMat);
+    str.position.copy(rim).addScaledVector(dir, 0.5);
+    str.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    chute.add(str);
+  }
+  group.add(chute);
+
+  // Red flare glow + landing ring + sky beam (map marker in 3D).
+  const glow = new THREE.PointLight(0xff4433, 5, 13);
+  glow.position.y = 1.6;
+  group.add(glow);
+  const flare = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0xff6655 }));
+  flare.position.y = 1.35;
+  group.add(flare);
+
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xff5544, transparent: true, opacity: 0.8,
+    side: THREE.DoubleSide, depthWrite: false,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.5, 1.85, 32), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.07;
+  group.add(ring);
+
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xff5544, transparent: true, opacity: 0.13,
+    side: THREE.DoubleSide, depthWrite: false,
+  });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.9, 42, 12, 1, true), beamMat);
+  beam.position.y = 21;
+  group.add(beam);
+
+  return { group, ring, beam, lid, chute };
+}

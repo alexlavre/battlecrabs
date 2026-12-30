@@ -4,7 +4,11 @@ export const GAME_CONSTANTS = {
   WATER_LEVEL: 0,
   MAX_WADE_DEPTH: -0.72,
 
-  NPC_COUNT: 135,
+  // Regular NPC crabs. Total NPCs on the island = 25 including the
+  // Monday coffee crab; the golden crab temporarily transforms one
+  // regular NPC instead of adding a 26th.
+  NPC_COUNT: 24,
+  NPC_TOTAL_COUNT: 25,
 
   CRAB_MIN_SCALE: 0.78,
   CRAB_MAX_SCALE: 1.28,
@@ -343,6 +347,49 @@ export const GAME_CONSTANTS = {
   TOILET_POINTS: 5,
   TOILET_SIT_MS: 2000,
 
+  // ---- Armor + supply drop + classes ---------------------------------
+  // Armor is a pool absorbed before HP (100 HP + 50 armor = 150%
+  // effective health). It never regenerates. Bypass rules live in
+  // gameServer.damagePlayer: sniper, kraken, volcano direct hit and
+  // coconut lethal core ignore armor; everything else chews armor
+  // first (a 150 pistol headshot exactly deletes 50 armor + 100 HP).
+  ARMOR_MAX: 50,
+  TANK_START_ARMOR: 25, // 25 armor points = 125% total health
+  // Supply drop: once per round, parachutes in with this much round
+  // time left, smoke flare + beam. Hold E 6s to unpack (damage or
+  // releasing interrupts): full HP, full armor, full ammo/throwables.
+  // Env override for tests: SUPPLY_DROP_AFTER_MS (ms after round start).
+  SUPPLY_DROP_AT_REMAINING_MS: 150000, // 2:30 left in a 5:00 round
+  SUPPLY_DROP_FALL_MS: 7000,
+  SUPPLY_DROP_HEIGHT: 36,
+  SUPPLY_UNPACK_MS: 6000,
+  SUPPLY_INTERACT_RANGE: 3.8,
+  // Scout sniper: one-shot kill any zone, armor-piercing, slow bolt.
+  SNIPER_DAMAGE: 200,
+  SNIPER_MAG_SIZE: 4,
+  SNIPER_INITIAL_CLIPS: 3, // spare mags
+  SNIPER_COOLDOWN_MS: 1600,
+  SNIPER_RELOAD_MS: 2200,
+  SNIPER_RANGE: 110,
+  SNIPER_SCOPE_FOV: 12, // Battlefield-style scope zoom (degrees)
+  // Tank M16: full-auto, 30 loaded + 1 spare mag = 2 mags total.
+  M16_DAMAGE_BODY: 12,
+  M16_DAMAGE_HEAD: 24,
+  M16_DAMAGE_LIMB: 7,
+  M16_MAG_SIZE: 30,
+  M16_INITIAL_CLIPS: 1,
+  M16_COOLDOWN_MS: 125, // 8 rounds/sec
+  M16_RELOAD_MS: 2000,
+  M16_RANGE: 55,
+  M16_SPREAD_BASE: 0.008,
+  M16_SPREAD_BLOOM_MAX: 0.034,
+  TANK_SPEED_MULTIPLIER: 0.82, // -18% movement (walk/sprint/roll)
+  // Assassin silenced pistol: classic pistol damage, tiny panic /
+  // parrot-detection radius, silent footsteps, crouch camouflage.
+  SILENCED_PANIC_RADIUS: 6,
+  SILENCED_PARROT_DETECT_RADIUS: 6,
+  CLASS_PARROT_DETECT_RADIUS: 18, // sniper/M16 are loud and long
+
   // ---- Proximity voice chat (WebRTC mesh, push-to-talk) ---------------
   // Audio is peer-to-peer; the game server only relays signaling and
   // never sees or stores audio. Each client keeps at most this many
@@ -481,6 +528,94 @@ export const MUTATORS = [
   { id: 'coconut_rain', name: '🥥 COCONUT RAIN', desc: 'Coconut bombs respawn in 8 seconds. Cook responsibly.' },
 ] as const;
 export type MutatorId = (typeof MUTATORS)[number]['id'];
+
+// ---- Classes (selected on join; changeable during intermission) ----
+// Default is Assassin: closest to the classic hidden-pistol gameplay.
+export const CRAB_CLASSES = [
+  {
+    id: 'scout', name: 'Scout', icon: '🎯', weapon: 'sniper',
+    weaponName: 'Sniper Rifle',
+    desc: 'One-shot kill, armor-piercing. Hold RMB / ADS for scope. Slow bolt cycle.',
+    stats: 'DMG ★★★★★ · SPD ★★★ · STEALTH ★★',
+  },
+  {
+    id: 'tank', name: 'Tank', icon: '🛡️', weapon: 'm16',
+    weaponName: 'M16',
+    desc: 'Full-auto M16 (30 + 1 spare mag), starts with 25 armor, 18% slower.',
+    stats: 'DMG ★★★ · SPD ★★ · ARMOR ★★★★',
+  },
+  {
+    id: 'assassin', name: 'Assassin', icon: '🥷', weapon: 'silenced',
+    weaponName: 'Silenced Pistol',
+    desc: 'Silent steps, silenced pistol parrots barely notice, crouch [C] for camouflage.',
+    stats: 'DMG ★★★ · SPD ★★★ · STEALTH ★★★★★',
+  },
+] as const;
+export type CrabClassId = (typeof CRAB_CLASSES)[number]['id'];
+export const DEFAULT_CRAB_CLASS: CrabClassId = 'assassin';
+export function sanitizeCrabClass(raw: unknown): CrabClassId {
+  return CRAB_CLASSES.some((c) => c.id === raw) ? (raw as CrabClassId) : DEFAULT_CRAB_CLASS;
+}
+export function crabClassIndex(id: CrabClassId): number {
+  return Math.max(0, CRAB_CLASSES.findIndex((c) => c.id === id));
+}
+export function classSpeedMultiplier(id: CrabClassId): number {
+  return id === 'tank' ? GAME_CONSTANTS.TANK_SPEED_MULTIPLIER : 1;
+}
+export function classMagSize(id: CrabClassId): number {
+  return id === 'scout'
+    ? GAME_CONSTANTS.SNIPER_MAG_SIZE
+    : id === 'tank'
+      ? GAME_CONSTANTS.M16_MAG_SIZE
+      : GAME_CONSTANTS.PISTOL_MAG_SIZE;
+}
+export function classInitialClips(id: CrabClassId): number {
+  return id === 'scout'
+    ? GAME_CONSTANTS.SNIPER_INITIAL_CLIPS
+    : id === 'tank'
+      ? GAME_CONSTANTS.M16_INITIAL_CLIPS
+      : GAME_CONSTANTS.PISTOL_INITIAL_CLIPS;
+}
+export function classReloadMs(id: CrabClassId): number {
+  return id === 'scout'
+    ? GAME_CONSTANTS.SNIPER_RELOAD_MS
+    : id === 'tank'
+      ? GAME_CONSTANTS.M16_RELOAD_MS
+      : GAME_CONSTANTS.PISTOL_RELOAD_MS;
+}
+export function classCooldownMs(id: CrabClassId): number {
+  return id === 'scout'
+    ? GAME_CONSTANTS.SNIPER_COOLDOWN_MS
+    : id === 'tank'
+      ? GAME_CONSTANTS.M16_COOLDOWN_MS
+      : GAME_CONSTANTS.PISTOL_COOLDOWN_MS;
+}
+/** Ammo-box clips gained per class (big mags gain fewer). */
+export function classAmmoBoxClips(id: CrabClassId): number {
+  return id === 'assassin' ? GAME_CONSTANTS.AMMO_BOX_CLIPS_GAIN : 1;
+}
+/**
+ * Armor absorption: armor pool first, HP takes the remainder.
+ * Bypass damage (sniper/kraken/volcano-direct/coconut-core) skips
+ * the pool entirely. Pure math, unit-tested.
+ */
+export function applyArmor(
+  hp: number, armor: number, damage: number, bypassArmor = false
+): { hp: number; armor: number; armorDamage: number; hpDamage: number } {
+  const dmg = Math.max(0, damage);
+  if (bypassArmor || armor <= 0) {
+    return { hp: Math.max(0, hp - dmg), armor: Math.max(0, armor), armorDamage: 0, hpDamage: dmg };
+  }
+  const armorDamage = Math.min(armor, dmg);
+  const hpDamage = dmg - armorDamage;
+  return {
+    hp: Math.max(0, hp - hpDamage),
+    armor: armor - armorDamage,
+    armorDamage,
+    hpDamage,
+  };
+}
+
 
 // Unlockable cosmetics. Lifetime points are tracked client-side in
 // localStorage (cosmetics are client-trusted; server only sanitizes enums).

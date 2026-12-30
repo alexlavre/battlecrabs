@@ -1,5 +1,6 @@
 import './style.css';
-import { HATS, SHELL_COLORS } from '../shared/constants';
+import { CRAB_CLASSES, HATS, SHELL_COLORS, sanitizeCrabClass } from '../shared/constants';
+import type { CrabClassId } from '../shared/constants';
 import { BattleCrabsEngine, type HudUpdateData } from './game/engine';
 import { randomCrabName } from './nameGenerator';
 import { TouchControls } from './touchControls';
@@ -51,6 +52,11 @@ const seagullThreat = document.getElementById('seagull-threat')!;
 const seagullEdgeMarker = document.getElementById('seagull-edge-marker')!;
 const seagullPrompt = document.getElementById('seagull-prompt')!;
 const selfHpWrap = document.getElementById('self-hp-wrap')!;
+const selfArmorWrap = document.getElementById('self-armor-wrap')!;
+const selfArmorFill = document.getElementById('self-armor-fill')!;
+const selfArmorNum = document.getElementById('self-armor-num')!;
+const scopeOverlay = document.getElementById('scope-overlay')!;
+const classChip = document.getElementById('class-chip') as HTMLButtonElement;
 const selfHpFill = document.getElementById('self-hp-fill')!;
 const staminaWrap = document.getElementById('stamina-wrap')!;
 const staminaLabel = document.getElementById('stamina-label')!;
@@ -101,6 +107,10 @@ const KNIFE_SVG = `
 <svg viewBox="0 0 60 26" fill="currentColor">
   <path d="M4 13h14v-3h3v10h-3v-3H4v-4zm19-2h22c6 0 11 2 13 4-4 3-10 4-17 4H23v-8z"/>
 </svg>`;
+
+const SNIPER_SVG = `<svg viewBox="0 0 84 30" fill="currentColor"><path d="M2 18l14-3h54l10-2v6l-10-1H38l-2 5h-7l-3-5H14l-8 6H2v-6zm30-9h18v4H32z"/></svg>`;
+const M16_SVG = `<svg viewBox="0 0 80 32" fill="currentColor"><path d="M3 15l13-3h46l12-2v7l-12-1H40l-2 9h-8l2-9H18l-8 8H3v-9zm24-7h22v4H27z"/></svg>`;
+const SILENCED_SVG = `<svg viewBox="0 0 76 30" fill="currentColor"><path d="M6 10h34l24-1v8l-24-1H26l-2 4h-8l-4 8H6l3-10-3-2v-6zm44 1h20v5H50z"/></svg>`;
 
 function renderBulletIcons(loaded: number, total: number): string {
   let html = '';
@@ -153,6 +163,7 @@ const LS = {
   shell: 'battlecrabs.shellIdx',
   hat: 'battlecrabs.hatIdx',
   name: 'battlecrabs.nickname',
+  crabClass: 'battlecrabs.classId',
 };
 let lifetimePoints = Math.max(0, Number(localStorage.getItem(LS.lifetime)) || 0);
 let selectedShell = Math.min(SHELL_COLORS.length - 1, Math.max(0, Number(localStorage.getItem(LS.shell)) || 0));
@@ -160,6 +171,28 @@ let selectedHat = Math.min(HATS.length - 1, Math.max(0, Number(localStorage.getI
 if (lifetimePoints < SHELL_COLORS[selectedShell].unlockAt) selectedShell = 0;
 if (lifetimePoints < HATS[selectedHat].unlockAt) selectedHat = 0;
 let lastSeenScore = 0;
+let selectedClass: CrabClassId = sanitizeCrabClass(localStorage.getItem(LS.crabClass));
+
+function renderClassPicker(): void {
+  const picker = document.getElementById('class-picker')!;
+  picker.innerHTML = CRAB_CLASSES.map((c) => `
+    <button type="button" role="radio" aria-checked="${c.id === selectedClass}"
+      class="class-card ${c.id === selectedClass ? 'selected' : ''}" data-class="${c.id}">
+      <span class="class-icon">${c.icon}</span>
+      <span class="class-name">${c.name}</span>
+      <span class="class-weapon">${c.weaponName}</span>
+      <span class="class-desc">${c.desc}</span>
+      <span class="class-stats">${c.stats}</span>
+    </button>`).join('');
+  picker.querySelectorAll<HTMLButtonElement>('[data-class]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedClass = sanitizeCrabClass(btn.dataset.class);
+      localStorage.setItem(LS.crabClass, selectedClass);
+      renderClassPicker();
+    });
+  });
+}
+renderClassPicker();
 
 function renderCosmeticsPicker(): void {
   const lifetimeEl = document.getElementById('lifetime-points')!;
@@ -325,7 +358,7 @@ function applyTouchCopy(): void {
   const tagline = document.querySelector('.tagline');
   if (tagline) {
     tagline.innerHTML =
-      'Blend in with 136 beach crabs. 5-minute rounds: top scorer is crowned <b>KING CRAB</b>. ' +
+      'Blend in with 25 beach crabs. Pick a class: <b>Scout</b> sniper, <b>Tank</b> M16+armor, <b>Assassin</b> silenced+camo. ' +
       'Left thumb moves (gentle = blend in, push hard = sprint), right thumb drags to look, ' +
       '<b>FIRE</b> shoots, hold <b>HIDE GUN</b> to bury it. Watch the sky: seagulls hunt the guilty — ' +
       'BURROW, or ROLL in the green.';
@@ -434,10 +467,25 @@ joinForm.addEventListener('submit', (e) => {
   const name = nicknameInput.value.trim() || `Crab${Math.floor(100 + Math.random() * 899)}`;
   localStorage.setItem(LS.name, name);
   lastSeenScore = 0;
-  engine.joinGame(name, selectedShell, selectedHat);
+  engine.joinGame(name, selectedShell, selectedHat, selectedClass);
   joinScreen.classList.add('hidden');
   hud.classList.remove('hidden');
   if (!touchMode) engine.requestPointerLock();
+});
+
+let hudRoundPhase = 'playing';
+classChip.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const idx = CRAB_CLASSES.findIndex((c) => c.id === selectedClass);
+  selectedClass = CRAB_CLASSES[(idx + 1) % CRAB_CLASSES.length].id;
+  localStorage.setItem(LS.crabClass, selectedClass);
+  renderClassPicker();
+  if (hudRoundPhase === 'intermission') {
+    engine.setClass(selectedClass);
+    pushFeedEvent(`Class next round: ${CRAB_CLASSES.find((c) => c.id === selectedClass)?.name}`, 'info');
+  } else {
+    pushFeedEvent('Class switches apply between rounds (or next join).', 'info');
+  }
 });
 
 muteBtn.addEventListener('click', (e) => {
@@ -526,6 +574,9 @@ function renderHud(data: HudUpdateData): void {
 
   hudCounts.textContent = `${data.onlinePlayers}P · ${data.npcCount} Crabs`;
   crosshair.classList.toggle('aiming', data.isAiming);
+  scopeOverlay.classList.toggle('hidden', !data.isScoping);
+  crosshair.classList.toggle('hidden', data.isScoping);
+  hudRoundPhase = data.round?.phase ?? 'playing';
 
   // Round timer + mutator
   if (data.round) {
@@ -567,7 +618,7 @@ function renderHud(data: HudUpdateData): void {
         return `
           <div class="lb-row ${isMe ? 'me' : ''}" title="${entry.respects ? `🫡 ${entry.respects} respects paid` : ''}">
             <span>${rank}</span>
-            <span class="lb-name">${escapeHtml(entry.name)}${data.voiceSpeakingIds.includes(entry.id) ? ' 🎙️' : ''}</span>
+            <span class="lb-name">${CRAB_CLASSES.find((c) => c.id === entry.crabClass)?.icon ?? ''} ${escapeHtml(entry.name)}${data.voiceSpeakingIds.includes(entry.id) ? ' 🎙️' : ''}</span>
             <span class="lb-score">${entry.score}</span>
           </div>
         `;
@@ -606,6 +657,8 @@ function renderHud(data: HudUpdateData): void {
   coconutCountEl.classList.toggle('empty', self.coconuts <= 0 && !cooking);
   streakChip.classList.toggle('hidden', self.streak < 2);
   if (self.streak >= 2) streakChip.textContent = `🔥 ${self.streak} STREAK`;
+  const selfClassDef = CRAB_CLASSES.find((c) => c.id === self.crabClass);
+  classChip.textContent = `${selfClassDef?.icon ?? ''} ${selfClassDef?.name ?? ''}${data.round?.phase === 'intermission' ? ' · tap to switch' : ''}`;
 
   // Souls-style YOU DIED screen while dead; fades out on respawn.
   // Clean GUI: body.dead hides every HUD element except the death
@@ -645,6 +698,12 @@ function renderHud(data: HudUpdateData): void {
   selfHpWrap.classList.toggle('hidden', !injured);
   if (injured) {
     selfHpFill.style.width = `${Math.round(hpRatio * 100)}%`;
+  }
+  const showArmor = self.alive && self.armor > 0;
+  selfArmorWrap.classList.toggle('hidden', !showArmor);
+  if (showArmor) {
+    selfArmorFill.style.width = `${Math.round((self.armor / self.maxArmor) * 100)}%`;
+    selfArmorNum.textContent = `${self.armor}`;
   }
 
   // Easter-egg cigarette buff: green-tint edge-blur overlay + timer badge.
@@ -711,7 +770,8 @@ function renderHud(data: HudUpdateData): void {
   const smoking = self.alive && self.smokeProgress > 0;
   const burrowed = self.alive && self.burrowRemainingMs > 0;
   const reloading = self.alive && self.reloadProgress > 0;
-  const showProgress = burying || looting || smoking || burrowed || reloading;
+  const unpacking = self.alive && self.supplyProgress > 0;
+  const showProgress = burying || looting || smoking || burrowed || reloading || unpacking;
   buryOverlay.classList.toggle('hidden', !showProgress);
   if (showProgress) {
     if (burrowed) {
@@ -721,28 +781,28 @@ function renderHud(data: HudUpdateData): void {
       buryTimer.textContent = `${(self.burrowRemainingMs / 1000).toFixed(1)}s`;
       burySub.textContent = 'Safe from seagulls · Popping up shortly';
     } else if (reloading) {
-      buryTitle.textContent = 'RELOADING PISTOL';
+      buryTitle.textContent = `RELOADING ${(CRAB_CLASSES.find((c) => c.id === self.crabClass)?.weaponName ?? 'GUN').toUpperCase()}`;
       buryBarFill.style.width = `${Math.round(self.reloadProgress * 100)}%`;
-      const leftSec = Math.max(0, 1.5 * (1 - self.reloadProgress));
+      const leftSec = Math.max(0, (self.reloadMs / 1000) * (1 - self.reloadProgress));
       buryTimer.textContent = `${leftSec.toFixed(1)}s`;
-      burySub.textContent = `${self.clips} clips in reserve`;
+      burySub.textContent = `${self.clips} mags/clips in reserve`;
     } else {
-      const prog = burying ? self.buryProgress : smoking ? self.smokeProgress : self.lootProgress;
-      buryTitle.textContent = burying
-        ? self.weapon === 'shotgun'
-          ? 'HIDING SHOTGUN'
-          : 'HIDING PISTOL'
-        : smoking
-        ? '🚬 SMOKING'
-        : 'OPENING TREASURE BOX';
+      const prog = unpacking ? self.supplyProgress : burying ? self.buryProgress : smoking ? self.smokeProgress : self.lootProgress;
+      buryTitle.textContent = unpacking
+        ? '📦 UNPACKING SUPPLY CRATE'
+        : burying
+          ? `HIDING ${self.weapon.toUpperCase()}`
+          : smoking
+            ? '🚬 SMOKING'
+            : 'OPENING TREASURE BOX';
       buryBarFill.style.width = `${Math.round(prog * 100)}%`;
-      const leftSec = Math.max(0, 3.0 * (1 - prog));
+      const leftSec = Math.max(0, (unpacking ? 6.0 : 3.0) * (1 - prog));
       buryTimer.textContent = `${leftSec.toFixed(1)}s`;
       burySub.textContent = touchMode
         ? smoking
           ? 'Keep holding · Getting shot interrupts'
           : 'Keep holding · Locked in place'
-        : smoking
+        : smoking || unpacking
           ? 'Keep holding [E] · Getting shot interrupts'
           : 'Keep holding [E] · Locked in place';
     }
@@ -763,14 +823,19 @@ function renderHud(data: HudUpdateData): void {
       : self.coconuts >= 1
         ? '🥥 Already carrying a coconut bomb · hold <b>[H]</b>, mouse aims, release to throw'
         : '🥥 COCONUT BOMB · Press <b>[E]</b> to grab (hold [H] aims, 3s cook)';
+  } else if (self.alive && !showProgress && data.nearSupplyDrop) {
+    interactPrompt.className = 'interact-prompt shotgun-prompt';
+    interactPrompt.innerHTML = touchMode
+      ? '📦 SUPPLY CRATE · Hold <b>UNPACK</b> (6s) — full HP, armor, ammo!'
+      : '📦 SUPPLY CRATE · Hold <b>[E]</b> (6s) — full HP, 50 armor, full ammo!';
   } else if (self.alive && !showProgress && data.nearCigPack) {
     interactPrompt.className = 'interact-prompt smoke-prompt';
     interactPrompt.innerHTML = touchMode ? '🚬 Hold <b>SMOKE</b>' : '🚬 Hold <b>[E]</b> to smoke';
   } else if (self.alive && !showProgress && data.nearAmmoBox) {
     interactPrompt.className = 'interact-prompt';
     interactPrompt.innerHTML = touchMode
-      ? 'TREASURE BOX · Hold <b>LOOT</b> (3s) for +2 clips'
-      : 'TREASURE BOX · Hold <b>[E]</b> (3s) for +2 clips · +1 smoke bomb';
+      ? 'TREASURE BOX · Hold <b>LOOT</b> (3s) for ammo'
+      : 'TREASURE BOX · Hold <b>[E]</b> (3s) for ammo · +1 smoke bomb';
   } else if (self.alive && !showProgress && self.shotgunAmmo === 0 && self.ammo === 0 && self.clips > 0) {
     interactPrompt.className = 'interact-prompt';
     interactPrompt.innerHTML = touchMode
@@ -796,7 +861,9 @@ function renderHud(data: HudUpdateData): void {
           ? '🪨 ROCK COVER'
           : '🪨 ROCK COVER · Press [C] to duck low';
     } else {
-      coverBadge.textContent = touchMode ? 'CROUCHED' : 'CROUCHED · Press [C] to stand';
+      coverBadge.textContent = self.crabClass === 'assassin'
+        ? '🥷 CAMOUFLAGED · still = invisible, moving shimmers'
+        : touchMode ? 'CROUCHED' : 'CROUCHED · Press [C] to stand';
     }
   } else {
     coverBadge.classList.add('hidden');
@@ -806,11 +873,12 @@ function renderHud(data: HudUpdateData): void {
   const firearmExposed =
     self.alive &&
     !showProgress &&
-    ((self.weapon === 'pistol' && (self.ammo > 0 || self.clips > 0)) ||
+    ((self.weapon !== 'hidden' && self.weapon !== 'knife' && self.weapon !== 'shotgun' &&
+        (self.ammo > 0 || self.clips > 0)) ||
       (self.weapon === 'shotgun' && self.shotgunAmmo > 0));
   exposedWarning.classList.toggle('hidden', !firearmExposed);
   if (firearmExposed) {
-    const label = self.weapon === 'shotgun' ? 'SHOTGUN' : 'PISTOL';
+    const label = self.weapon.toUpperCase();
     exposedWarning.innerHTML = touchMode
       ? `${label} EXPOSED · Hold <b>HIDE GUN</b> (3s)`
       : `${label} EXPOSED · Hold <b>[E]</b> (3s) to hide`;
@@ -838,19 +906,25 @@ function renderHud(data: HudUpdateData): void {
     }
   } else if (self.ammo > 0 || self.clips > 0) {
     const magSize = self.maxAmmo || 5;
-    const key = `p:${self.ammo}/${magSize}`;
+    const key = `p:${self.crabClass}:${self.ammo}/${magSize}`;
     if (lastWeaponKey !== key) {
       lastWeaponKey = key;
       weaponIcon.className = 'weapon-icon';
-      weaponIcon.innerHTML = PISTOL_SVG;
-      ammoIcons.innerHTML = renderBulletIcons(self.ammo, magSize);
+      weaponIcon.innerHTML =
+        self.crabClass === 'scout' ? SNIPER_SVG
+        : self.crabClass === 'tank' ? M16_SVG
+        : SILENCED_SVG;
+      // Big M16 mag: numeric count instead of 30 bullet icons.
+      ammoIcons.innerHTML = magSize > 10
+        ? `<span class="ammo-big">${self.ammo}<span class="ammo-big-max">/${magSize}</span></span>`
+        : renderBulletIcons(self.ammo, magSize);
     }
     ammoIcons.classList.remove('hidden');
     clipsBlock.classList.remove('hidden');
     knifeNote.classList.add('hidden');
     ammoCount.textContent = `${self.clips}`;
 
-    if (self.weapon === 'pistol') {
+    if (self.weapon !== 'hidden' && self.weapon !== 'knife') {
       weaponStatus.textContent = 'EXPOSED';
       weaponStatus.className = 'status-dot exposed-tag';
     } else {

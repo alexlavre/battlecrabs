@@ -160,6 +160,7 @@ export class TouchControls {
 
     const ads = this.buttons.get('ads')!;
     ads.classList.toggle('tc-active', data.isAiming);
+    ads.textContent = data.self?.crabClass === 'scout' ? 'SCOPE' : 'ADS';
 
     const coconut = this.buttons.get('coconut')!;
     const carrying = (data.self?.coconuts ?? 0) > 0 || data.coconutAiming;
