@@ -4,6 +4,7 @@ import { BattleCrabsEngine, type HudUpdateData } from './game/engine';
 import { randomCrabName } from './nameGenerator';
 import { TouchControls } from './touchControls';
 import { detectTouchMode } from './touchMath';
+import { FullscreenController } from './fullscreen';
 
 // Mobile MVP: coarse-pointer auto-detect, ?touch=1/0 override.
 // Hybrid laptops start in mouse mode; touch UI reveals on the first
@@ -307,6 +308,14 @@ const engine = new BattleCrabsEngine(container, {
   },
 }, { touchMode });
 
+// ---- Fullscreen / home-screen install ----------------------------------
+// Button where the API works (Android/desktop/iPad); iPhone Safari
+// has no element fullscreen, so it gets Add-to-Home-Screen guidance.
+const fullscreen = new FullscreenController({
+  onResize: () => engine.resize(),
+  isTouch: () => touchMode,
+});
+
 // ---- Touch layer wiring -------------------------------------------------
 function applyTouchCopy(): void {
   document.body.classList.add('touch');
@@ -340,6 +349,7 @@ function enableTouchUi(): void {
   applyTouchCopy();
   engine.setTouchMode(true);
   touchControls = new TouchControls(engine);
+  fullscreen.refresh();
 }
 
 if (touchMode) {

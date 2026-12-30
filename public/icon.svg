@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" fill="#0e5a72"/>
+  <rect y="380" width="512" height="132" fill="#e8cf9a"/>
+  <circle cx="256" cy="120" r="52" fill="#ffd866"/>
+  <!-- legs -->
+  <g stroke="#c63d1e" stroke-width="26" stroke-linecap="round" fill="none">
+    <path d="M150 330 L70 390"/><path d="M160 360 L85 430"/>
+    <path d="M362 330 L442 390"/><path d="M352 360 L427 430"/>
+  </g>
+  <!-- claws -->
+  <circle cx="92" cy="238" r="62" fill="#e8501e"/>
+  <circle cx="420" cy="238" r="62" fill="#e8501e"/>
+  <path d="M92 238 L40 190 A62 62 0 0 1 140 186 Z" fill="#0e5a72"/>
+  <path d="M420 238 L472 190 A62 62 0 0 0 372 186 Z" fill="#0e5a72"/>
+  <!-- eye stalks -->
+  <g stroke="#c63d1e" stroke-width="20" stroke-linecap="round">
+    <path d="M215 250 L205 185"/><path d="M297 250 L307 185"/>
+  </g>
+  <circle cx="205" cy="172" r="30" fill="#fff"/>
+  <circle cx="307" cy="172" r="30" fill="#fff"/>
+  <circle cx="205" cy="176" r="14" fill="#14202e"/>
+  <circle cx="307" cy="176" r="14" fill="#14202e"/>
+  <!-- shell -->
+  <ellipse cx="256" cy="330" rx="140" ry="95" fill="#f26430"/>
+  <ellipse cx="256" cy="305" rx="105" ry="62" fill="#ff7a3c"/>
+  <path d="M205 355 Q256 395 307 355" stroke="#8f2a10" stroke-width="14" fill="none" stroke-linecap="round"/>
+</svg>
