@@ -31,7 +31,9 @@ if (distDir) {
 }
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+// 64KB cap: game messages are tiny and WebRTC SDP offers are a few
+// KB; anything bigger is abuse or a bug, and ws drops the socket.
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 const gameServer = new GameServer();
 
 wss.on('connection', (ws) => {

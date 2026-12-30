@@ -42,7 +42,8 @@ export type HitZone = 'head' | 'body' | 'limb';
 // (held in claw, fuse lit; visible tell for everyone), bit14 parachuting
 // (cinematic join drop; spawn-protected, canopy visible to everyone),
 // bit15 Monday coffee crab (cup + tie + eye bags), bit16 Konami pixel
-// sunglasses (DEAL WITH IT, until death).
+// sunglasses (DEAL WITH IT, until death), bit17 push-to-talk voice
+// speaking (proximity voice chat; audio itself is peer-to-peer).
 // maxHp is omitted: it is CRAB_MAX_HP (100) for every crab, NPC and player.
 // ---------------------------------------------------------------------------
 export const CRAB_STATE_ORDER: CrabActionState[] = [
@@ -137,6 +138,7 @@ export function decodeSnapshotMessage(raw: any): ServerMessage {
     parachuting: ((c[10] ?? 0) & 16384) === 16384,
     isCoffee: ((c[10] ?? 0) & 32768) === 32768,
     konamiShades: ((c[10] ?? 0) & 65536) === 65536,
+    voiceSpeaking: ((c[10] ?? 0) & 131072) === 131072,
     chatText: c[11],
   }));
   const seagulls: PredatorSeagullSnapshot[] = ((raw.seagulls ?? []) as SeagullWire[]).map((g) => ({
@@ -245,6 +247,8 @@ export interface CrabSnapshot {
   isCoffee: boolean;
   /** Konami code pixel sunglasses, worn until death. */
   konamiShades: boolean;
+  /** Holding push-to-talk right now (proximity voice indicator). */
+  voiceSpeaking: boolean;
   chatText?: string;
 }
 
@@ -772,6 +776,26 @@ export type GameEffectEvent =
   | RespectsEvent
   | RoyalFlushEvent;
 
+// ---- Proximity voice chat (WebRTC peer mesh) ---------------------------
+// Audio flows peer-to-peer and never touches the game server. The
+// WebSocket only relays these small signaling messages; the server
+// stamps `from` itself (clients cannot spoof it), validates the
+// recipient is joined, and caps sizes/rates.
+export interface VoiceIceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export type VoiceSignalKind = 'offer' | 'answer' | 'ice';
+
+export interface VoiceIceCandidate {
+  candidate: string;
+  sdpMid: string | null;
+  sdpMLineIndex: number | null;
+  usernameFragment?: string | null;
+}
+
 export type ServerMessage =
   | {
       type: 'welcome';
@@ -782,6 +806,15 @@ export type ServerMessage =
       npcCount: number;
       /** >0 on initial join: play the cinematic drop for this long. */
       cinematicMs: number;
+      /** STUN always; TURN only when the server env configures it. */
+      iceServers: VoiceIceServer[];
+    }
+  | {
+      type: 'voice_signal';
+      from: string;
+      kind: VoiceSignalKind;
+      sdp?: string;
+      candidate?: VoiceIceCandidate | null;
     }
   | {
       type: 'lobby_info';
@@ -927,4 +960,19 @@ export type ClientMessage =
   | {
       type: 'emote';
       emote: 'talk' | 'dig';
+    }
+  | {
+      // WebRTC signaling relay. No `from`: the server stamps the
+      // sending socket's player id, so it cannot be spoofed.
+      type: 'voice_signal';
+      to: string;
+      kind: VoiceSignalKind;
+      sdp?: string;
+      candidate?: VoiceIceCandidate | null;
+    }
+  | {
+      // Push-to-talk held/released (heartbeat while held). Drives the
+      // speaking indicator only; audio is peer-to-peer.
+      type: 'voice_state';
+      speaking: boolean;
     };

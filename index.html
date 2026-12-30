@@ -120,6 +120,13 @@
           </div>
         </div>
 
+        <div class="voice-row">
+          <button type="button" id="voice-enable-btn" class="voice-enable-btn">
+            🎙️ Enable proximity voice
+          </button>
+          <span class="voice-note">Hold <b>Z</b> (or the mic button) to talk — only nearby crabs hear you. Mic is never on unless held.</span>
+        </div>
+
         <div class="cosmetics-picker">
           <div class="cosmetics-head">
             <span>SHELL &amp; HAT</span>
@@ -145,6 +152,8 @@
           <span>·</span>
           <span><b>Hold H</b> Coconut</span>
           <span>·</span>
+          <span><b>Hold Z</b> Talk</span>
+          <span>·</span>
           <span><b>K</b> Controls</span>
         </div>
       </div>
@@ -159,6 +168,8 @@
           <span id="hud-counts">1P · 135 Crabs</span>
         </div>
         <button id="mute-btn" class="glass-btn" title="Toggle Sound">🔊</button>
+        <button id="voice-mic-btn" class="glass-btn voice-hud-btn" title="Hold to talk (proximity voice, hold Z)" aria-label="Hold to talk">🎙️</button>
+        <button id="voice-hear-btn" class="glass-btn voice-hud-btn" title="Mute/unmute other players' voices" aria-label="Toggle hearing voices">👂</button>
         <button id="fullscreen-hud-btn" class="glass-btn hidden" title="Fullscreen" aria-label="Toggle fullscreen" aria-pressed="false">⛶</button>
         <button id="help-btn" class="glass-btn text-btn" title="Toggle Keybindings (K)">
           <kbd>K</kbd> Controls
@@ -276,6 +287,7 @@
             <div class="help-row"><kbd>HOLD button</kbd><span>Hide gun / loot / smoke (keep holding, 3s)</span></div>
             <div class="help-row"><kbd>↻</kbd><span>Reload (triple-tap by the wreck… something happens)</span></div>
             <div class="help-row"><kbd>🥥</kbd><span>While carrying: hold, slide to aim the target, release to throw. 3s cook!</span></div>
+            <div class="help-row"><kbd>🎙️ Hold</kbd><span>Proximity voice: hold the mic button to talk — only nearby crabs hear you, quieter with distance. Dead crabs hear faintly and cannot talk.</span></div>
             <div class="help-row"><kbd>🌋 Volcano</kbd><span>Red marker = lava impact zone. Direct hit = death. Run, roll, or BURROW!</span></div>
             <div class="help-row"><kbd>👑 Rounds</kbd><span>5-minute rounds · final minute = double points · top scorer is KING CRAB</span></div>
           </div>
@@ -296,6 +308,7 @@
             <div class="help-row"><kbd>Hold H</kbd><span>Aim coconut bomb: mouse moves the ground target (forward = farther, sideways = sideways), camera stays; release to throw to the ring. It cooks for 3s from the press — hold too long and it explodes in your claw! No cancel · movement slowed · point-blank = instant kill · blast concusses survivors 5s</span></div>
             <div class="help-row"><kbd>💀 Death</kbd><span>Respawn takes 8s — YOU DIED, gaze at the sky, GUI hidden. Killstreak timer pauses while dead.</span></div>
             <div class="help-row"><kbd>Press E</kbd><span>Grab coconut bomb pickup</span></div>
+            <div class="help-row"><kbd>Hold Z</kbd><span>Proximity voice chat: hold to talk, only nearby crabs hear you (full volume up close, silent beyond ~28u, panned by direction). Mic is requested on first press and live only while held. 👂 in the HUD mutes other voices. Dead crabs hear faintly and cannot talk.</span></div>
             <div class="help-row"><kbd>1 – 4</kbd><span>Proximity taunts (squeak + speech bubble)</span></div>
             <div class="help-row"><kbd>T</kbd><span>Say a crab thought (blend in!)</span></div>
             <div class="help-row"><kbd>X</kbd><span>Dig in sand (blend in!)</span></div>

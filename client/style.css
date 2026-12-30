@@ -2040,3 +2040,69 @@ body.cinematic .touch-controls .tc-qte,
 body.touch .fs-row { margin: 0 0 10px; }
 body.touch .fs-hint-toggle { min-height: 44px; }
 .fs-row:not(:has(> :not(.hidden))) { display: none; }
+
+
+/* ============================================================
+   Proximity voice chat (push-to-talk)
+   ============================================================ */
+.voice-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+}
+.voice-enable-btn {
+  font-family: 'Fredoka', sans-serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  padding: 9px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text, #f9f6ee);
+  cursor: pointer;
+}
+.voice-enable-btn:hover { border-color: var(--mint); }
+.voice-enable-btn:disabled { opacity: 0.6; cursor: wait; }
+.voice-note {
+  font-size: 0.72rem;
+  opacity: 0.8;
+  max-width: 340px;
+  text-align: left;
+}
+.voice-hud-btn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.voice-hud-btn.voice-ptt-held {
+  background: rgba(246, 196, 69, 0.55);
+  border-color: var(--gold);
+}
+.voice-hud-btn.voice-speaking {
+  background: rgba(77, 230, 168, 0.55);
+  border-color: var(--mint);
+  box-shadow: 0 0 14px rgba(77, 230, 168, 0.7);
+}
+.voice-hud-btn.voice-hear-muted { opacity: 0.55; }
+.voice-audio { display: none; }
+
+/* Touch hold-to-talk: left edge above the stick ghost, reachable
+   with the left thumb without covering the right button cluster. */
+.tc-voice {
+  left: calc(18px + env(safe-area-inset-left));
+  bottom: calc(166px + env(safe-area-inset-bottom));
+  width: 62px;
+  height: 62px;
+  font-size: 1.35rem;
+  background: rgba(20, 60, 48, 0.5);
+  border-color: rgba(120, 240, 190, 0.7);
+}
+.tc-voice.tc-active {
+  box-shadow: 0 0 22px rgba(77, 230, 168, 0.9);
+}
+body.touch .voice-note { display: none; }
+body.touch .voice-row { margin-bottom: 8px; }

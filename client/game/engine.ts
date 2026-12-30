@@ -33,6 +33,7 @@ import { ParrotVisual } from './parrotMesh';
 import { PredatorSeagullVisual } from './seagullMesh';
 import { WildlifeVisual } from './wildlifeMesh';
 import { seagullQteFromHeight, stickSpeedFactor, stickTier, type SeagullQteState } from '../touchMath';
+import { VoiceChat, type VoiceUiState } from '../voiceChat';
 
 export interface HudUpdateData {
   connected: boolean;
@@ -68,6 +69,8 @@ export interface HudUpdateData {
   touchInteractLabel: string;
   touchInteractEnabled: boolean;
   touchInteractProgress: number; // 0..1 hold-channel progress
+  voice: VoiceUiState;
+  voiceSpeakingIds: string[];
 }
 
 /** Discrete actions the touch layer can synthesize (phase 1 + coconut). */
@@ -79,7 +82,8 @@ export type TouchAction =
   | 'interact'
   | 'burrow'
   | 'reload'
-  | 'coconut';
+  | 'coconut'
+  | 'voice'; // hold-to-talk mic button
 
 export interface EngineCallbacks {
   onHudUpdate: (data: HudUpdateData) => void;
@@ -100,6 +104,8 @@ export class BattleCrabsEngine {
   private readonly particles: ParticleSystem;
   private readonly network: NetworkClient;
   public readonly sound: SoundManager;
+  private readonly voice: VoiceChat;
+  private voiceSpeakingIds: string[] = [];
   private readonly callbacks: EngineCallbacks;
 
   private readonly crabs: Map<string, CrabVisual> = new Map();
@@ -311,6 +317,11 @@ export class BattleCrabsEngine {
       },
       onMessage: (msg) => this.handleServerMessage(msg),
     });
+    this.voice = new VoiceChat({
+      send: (msg) => this.network.send(msg),
+      onState: () => this.emitHud(),
+      onError: (message) => this.callbacks.onFeedEvent(message, 'info'),
+    });
 
     this.bindInputs();
     this.loop(performance.now());
@@ -318,6 +329,7 @@ export class BattleCrabsEngine {
 
   public joinGame(nickname: string, shellIdx = 0, hatIdx = 0): void {
     this.sound.unlock();
+    this.voice.unlockAudio(); // join click is the autoplay gesture
     const mutator = new URLSearchParams(window.location.search).get('mutator') ?? undefined;
     this.network.send({ type: 'join', name: nickname, shellIdx, hatIdx, mutator });
   }
@@ -357,6 +369,24 @@ export class BattleCrabsEngine {
     if (this.cinematicActive && performance.now() - this.cinematicStartedAt > 300) {
       this.finishCinematic(true);
     }
+  }
+
+  /** Push-to-talk held/released (hold [Z] on PC, mic button on touch/HUD). */
+  public setVoicePtt(held: boolean): void {
+    this.voice.setPtt(held);
+  }
+
+  /** Explicit mic enable (menu/HUD button); never auto-requested. */
+  public enableVoiceMic(): Promise<boolean> {
+    return this.voice.enableMic();
+  }
+
+  public toggleVoiceHearMuted(): boolean {
+    return this.voice.toggleHearMuted();
+  }
+
+  public get voiceState(): VoiceUiState {
+    return this.voice.state;
   }
 
   /** Analog stick intent from the touch layer (unit dir + magnitude). */
@@ -401,8 +431,16 @@ export class BattleCrabsEngine {
   public pressAction(action: TouchAction, phase: 'down' | 'up'): void {
     if (!this.joined) return;
     this.sound.unlock();
+    if (action === 'voice' && phase === 'up') {
+      this.voice.setPtt(false); // release always lands, even mid-cinematic
+      return;
+    }
     if (this.cinematicActive) {
       if (phase === 'down') this.skipCinematic();
+      return;
+    }
+    if (action === 'voice') {
+      this.voice.setPtt(true);
       return;
     }
     if (phase === 'up') {
@@ -499,6 +537,7 @@ export class BattleCrabsEngine {
     // No cancel for a lit coconut: losing focus throws it where aimed
     // rather than letting it explode in hand while tabbed away.
     if (this.coconutAiming) this.releaseCoconutAim();
+    this.voice.setPtt(false);
     this.keys.clear();
     this.setTouchMove(0, 0, 0);
     this.touchFireHeld = false;
@@ -566,6 +605,15 @@ export class BattleCrabsEngine {
     if (!e.repeat && (e.code === 'KeyK' || e.code === 'Slash')) {
       e.preventDefault();
       this.callbacks.onToggleHelp();
+      return;
+    }
+
+    // Push-to-talk: hold [Z]. ([V] is already dodge-roll.) Works
+    // while cooking/channeling; the voice layer itself refuses to
+    // transmit while dead or cinematic.
+    if (e.code === 'KeyZ') {
+      e.preventDefault();
+      if (!e.repeat) this.voice.setPtt(true);
       return;
     }
 
@@ -643,6 +691,10 @@ export class BattleCrabsEngine {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keys.delete(e.code);
+    if (e.code === 'KeyZ') {
+      this.voice.setPtt(false);
+      return;
+    }
     if (e.code === 'KeyH' && this.coconutAiming) {
       this.releaseCoconutAim();
       return;
@@ -1320,6 +1372,7 @@ export class BattleCrabsEngine {
 
       case 'welcome': {
         this.playerId = msg.playerId;
+        this.voice.setSelf(msg.playerId, msg.iceServers);
         this.playerScale = msg.scale;
         this.joined = true;
         this.px = msg.spawn.x;
@@ -1367,7 +1420,30 @@ export class BattleCrabsEngine {
         if (msg.leaderboard) this.leaderboard = msg.leaderboard;
         if (msg.roster) {
           this.roster = new Map(msg.roster.map((r: RosterEntry) => [r.id, r.name]));
+          this.voice.syncRoster(msg.roster.map((r: RosterEntry) => r.id));
         }
+        this.voiceSpeakingIds = msg.crabs
+          .filter((c) => c.voiceSpeaking)
+          .map((c) => c.id);
+        this.voice.setCanSpeak(
+          this.joined && !!msg.self?.alive && !this.cinematicActive
+        );
+        this.voice.updateSpatial({
+          selfX: this.px,
+          selfZ: this.pz,
+          camYaw: this.camYaw,
+          selfAlive: !!msg.self?.alive,
+          selfBurrowed: (msg.self?.burrowRemainingMs ?? 0) > 0,
+          peers: msg.crabs
+            .filter((c) => this.roster.has(c.id))
+            .map((c) => ({
+              id: c.id,
+              x: c.x,
+              z: c.z,
+              alive: c.state !== 'dead',
+              burrowed: c.state === 'burrowed',
+            })),
+        });
         this.onlinePlayers = msg.onlinePlayers;
         if (msg.round) {
           const prevMutator = this.roundState?.mutator;
@@ -1444,6 +1520,11 @@ export class BattleCrabsEngine {
         break;
       }
 
+      case 'voice_signal': {
+        void this.voice.handleSignal(msg.from, msg.kind, msg.sdp, msg.candidate);
+        break;
+      }
+
       case 'events': {
         for (const ev of msg.events) {
           this.handleEffectEvent(ev);
@@ -1485,7 +1566,13 @@ export class BattleCrabsEngine {
         crab.setChatText(taunt.text);
       } else {
         if (taunt) this.tauntBubbles.delete(snap.id);
-        crab.setChatText(snap.chatText);
+        crab.setChatText(
+          snap.voiceSpeaking
+            ? snap.chatText
+              ? `🎙️ ${snap.chatText}`
+              : '🎙️'
+            : snap.chatText
+        );
       }
 
       // For local player, keep local movement states responsive while trusting server bury/slash/dig!
@@ -3152,6 +3239,8 @@ export class BattleCrabsEngine {
       touchInteractLabel: touchInteract.label,
       touchInteractEnabled: touchInteract.enabled,
       touchInteractProgress: touchInteract.progress,
+      voice: this.voice.state,
+      voiceSpeakingIds: this.voiceSpeakingIds,
     });
   }
 
@@ -3389,6 +3478,7 @@ export class BattleCrabsEngine {
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    this.voice.dispose();
     this.network.dispose();
   }
 }

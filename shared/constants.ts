@@ -342,7 +342,78 @@ export const GAME_CONSTANTS = {
   TOILET_RANGE: 3.2,
   TOILET_POINTS: 5,
   TOILET_SIT_MS: 2000,
+
+  // ---- Proximity voice chat (WebRTC mesh, push-to-talk) ---------------
+  // Audio is peer-to-peer; the game server only relays signaling and
+  // never sees or stores audio. Each client keeps at most this many
+  // nearest voice peers, so upload/CPU stay bounded as the island fills.
+  VOICE_PEER_LIMIT: 8,
+  VOICE_FULL_DISTANCE: 6, // full volume inside this range (units)
+  VOICE_MAX_DISTANCE: 28, // silent at and beyond this range
+  VOICE_CONNECT_DISTANCE: 46, // start connecting before voices are audible
+  VOICE_DISCONNECT_DISTANCE: 58, // hysteresis so boundary peers do not flap
+  VOICE_DEAD_LISTENER_MULTIPLIER: 0.25, // ghosts hear faintly, cannot talk
 } as const;
+
+/**
+ * Proximity voice volume for a speaker `dist` units away: full inside
+ * VOICE_FULL_DISTANCE, smooth cosine fade to silence at
+ * VOICE_MAX_DISTANCE. Dead speakers are silent; a dead listener hears
+ * at ghost volume. Pure math, unit-tested.
+ */
+export function voiceGain(dist: number, speakerAlive = true, listenerAlive = true): number {
+  if (!speakerAlive || !Number.isFinite(dist)) return 0;
+  const d = Math.max(0, dist);
+  let gain: number;
+  if (d <= GAME_CONSTANTS.VOICE_FULL_DISTANCE) gain = 1;
+  else if (d >= GAME_CONSTANTS.VOICE_MAX_DISTANCE) gain = 0;
+  else {
+    const t =
+      (d - GAME_CONSTANTS.VOICE_FULL_DISTANCE) /
+      (GAME_CONSTANTS.VOICE_MAX_DISTANCE - GAME_CONSTANTS.VOICE_FULL_DISTANCE);
+    gain = 0.5 * (1 + Math.cos(Math.PI * t)); // smooth 1 -> 0
+    gain = Math.pow(gain, 1.35); // a touch quieter through the mid-range
+  }
+  return listenerAlive ? gain : gain * GAME_CONSTANTS.VOICE_DEAD_LISTENER_MULTIPLIER;
+}
+
+/**
+ * Stereo pan (-1 left .. +1 right) for a speaker offset (dx, dz) from
+ * the listener, relative to camera yaw. Camera forward is
+ * (-sin(yaw), -cos(yaw)) and right is (cos(yaw), -sin(yaw)), matching
+ * the engine's look/move math. Pure math, unit-tested.
+ */
+export function voicePan(dx: number, dz: number, camYaw: number): number {
+  const dist = Math.hypot(dx, dz);
+  if (!Number.isFinite(dist) || dist < 0.001) return 0;
+  const rightX = Math.cos(camYaw);
+  const rightZ = -Math.sin(camYaw);
+  const pan = (dx * rightX + dz * rightZ) / dist;
+  return Math.max(-1, Math.min(1, pan)) * 0.85; // never hard-pan fully
+}
+
+/**
+ * Lowpass cutoff for a voice: bright up close, duller with distance,
+ * and properly muffled when either crab is burrowed under the sand.
+ */
+export function voiceLowpassHz(
+  dist: number,
+  speakerBurrowed = false,
+  listenerBurrowed = false
+): number {
+  const t = Math.max(
+    0,
+    Math.min(
+      1,
+      (Math.max(0, dist) - GAME_CONSTANTS.VOICE_FULL_DISTANCE) /
+        (GAME_CONSTANTS.VOICE_MAX_DISTANCE - GAME_CONSTANTS.VOICE_FULL_DISTANCE)
+    )
+  );
+  let hz = 16000 * Math.pow(2400 / 16000, t); // exponential 16k -> 2.4k
+  if (speakerBurrowed) hz = Math.min(hz, 650);
+  if (listenerBurrowed) hz = Math.min(hz, 900);
+  return hz;
+}
 
 export const COFFEE_SIGH_LINES = [
   '☕',

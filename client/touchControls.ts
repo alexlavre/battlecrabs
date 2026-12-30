@@ -49,6 +49,7 @@ const BUTTONS: ButtonDef[] = [
   { action: 'reload', label: '↻', className: 'tc-btn tc-reload', aria: 'Reload' },
   { action: 'coconut', label: '🥥', className: 'tc-btn tc-coconut', aria: 'Hold to aim coconut bomb, slide, release to throw' },
   { action: 'interact', label: 'HIDE GUN', className: 'tc-btn tc-interact', aria: 'Interact' },
+  { action: 'voice', label: '🎙️', className: 'tc-btn tc-voice', aria: 'Hold to talk (proximity voice)' },
 ];
 
 export class TouchControls {
@@ -170,6 +171,14 @@ export class TouchControls {
 
     const roll = this.buttons.get('roll')!;
     roll.classList.toggle('tc-disabled', data.rollReadyRatio < 1);
+
+    const voice = this.buttons.get('voice')!;
+    voice.classList.toggle('tc-active', data.voice.speaking);
+    voice.classList.toggle('tc-pressed', data.voice.pttHeld);
+    voice.textContent =
+      data.voice.micState === 'denied' || data.voice.micState === 'unsupported'
+        ? '🚫🎙️'
+        : '🎙️';
 
     const reload = this.buttons.get('reload')!;
     const self = data.self;

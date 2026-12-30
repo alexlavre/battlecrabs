@@ -21,6 +21,8 @@ import type {
   SmokeCloudWire,
   VolcanoWire,
   SelfPlayerState,
+  VoiceIceCandidate,
+  VoiceIceServer,
   ServerMessage,
   ShotgunPickupSnapshot,
   WeaponVisualState,
@@ -132,6 +134,12 @@ interface PlayerEntity {
   cinematicUntil: number;
   cinematicAnchorX: number;
   cinematicAnchorZ: number;
+  // Proximity voice: speaking indicator expiry + signaling rate windows.
+  // Audio is peer-to-peer; the server only relays WebRTC signaling.
+  voiceSpeakingUntil: number;
+  voiceSignalTimes: number[];
+  voiceSdpTimes: number[];
+  voiceStateTimes: number[];
   sentLeaderboardVersion: number;
   sentRosterVersion: number;
 }
@@ -612,6 +620,10 @@ export class GameServer {
       cinematicUntil: 0,
       cinematicAnchorX: spawn.x,
       cinematicAnchorZ: spawn.z,
+      voiceSpeakingUntil: 0,
+      voiceSignalTimes: [],
+      voiceSdpTimes: [],
+      voiceStateTimes: [],
       sentLeaderboardVersion: -1,
       sentRosterVersion: -1,
     };
@@ -649,7 +661,11 @@ export class GameServer {
       now < player.cinematicUntil &&
       msg.type !== 'input' &&
       msg.type !== 'cinematic_done' &&
-      msg.type !== 'join'
+      msg.type !== 'join' &&
+      // Voice signaling may set up during the drop; speaking itself
+      // is still gated on being alive in the voice_state handler.
+      msg.type !== 'voice_signal' &&
+      msg.type !== 'voice_state'
     ) {
       return;
     }
@@ -681,6 +697,7 @@ export class GameServer {
           onlinePlayers: this.getJoinedPlayerCount(),
           npcCount: GAME_CONSTANTS.NPC_COUNT + 1, // + Monday coffee crab
           cinematicMs: firstJoin ? GAME_CONSTANTS.CINEMATIC_JOIN_MS : 0,
+          iceServers: voiceIceServers(),
         });
         break;
       }
@@ -1074,6 +1091,21 @@ export class GameServer {
         player.rotY = toilet.rotation;
         player.state = 'sit';
         player.emoteType = null;
+        break;
+      }
+
+      case 'voice_signal': {
+        this.handleVoiceSignal(player, msg, now);
+        break;
+      }
+
+      case 'voice_state': {
+        if (!player.joined) return;
+        if (!rateLimit(player.voiceStateTimes, now, 30, 10000)) return;
+        // Ghost rules: dead crabs cannot talk (they hear faintly,
+        // client-side). The indicator expires unless heartbeated.
+        player.voiceSpeakingUntil =
+          msg.speaking === true && player.alive ? now + 1600 : 0;
         break;
       }
 
@@ -3421,7 +3453,8 @@ export class GameServer {
           (player.isDevil ? 4096 : 0) |
           (player.coconutCookStartedAt !== null ? 8192 : 0) |
           (player.state === 'parachuting' ? 16384 : 0) |
-          (player.konamiShades ? 65536 : 0),
+          (player.konamiShades ? 65536 : 0) |
+          (now < player.voiceSpeakingUntil ? 131072 : 0),
       ];
       if (player.chatText) wire.push(player.chatText);
       crabs.push(wire);
@@ -3610,6 +3643,50 @@ export class GameServer {
     }
   }
 
+  /**
+   * Relay one WebRTC signaling message. The sender id is stamped from
+   * the socket's own player entity (any client-supplied `from` is
+   * ignored, so spoofing is impossible), the recipient must be a
+   * joined player other than the sender, payloads are size-capped and
+   * re-built from validated fields, and rates are window-limited.
+   * Audio never passes through here: this is offer/answer/ICE only.
+   */
+  private handleVoiceSignal(
+    player: PlayerEntity,
+    msg: Extract<ClientMessage, { type: 'voice_signal' }>,
+    now: number
+  ): void {
+    if (!player.joined) return;
+    if (typeof msg.to !== 'string' || msg.to.length === 0 || msg.to.length > 64) return;
+    if (msg.to === player.id) return;
+    const recipient = this.playersById.get(msg.to);
+    if (!recipient || !recipient.joined || recipient.ws.readyState !== 1) return;
+    if (!rateLimit(player.voiceSignalTimes, now, 240, 60000)) return;
+
+    if (msg.kind === 'offer' || msg.kind === 'answer') {
+      if (!rateLimit(player.voiceSdpTimes, now, 40, 60000)) return;
+      if (typeof msg.sdp !== 'string' || msg.sdp.length < 10 || msg.sdp.length > 16384) return;
+      if (!msg.sdp.startsWith('v=0')) return;
+      this.send(recipient.ws, {
+        type: 'voice_signal',
+        from: player.id,
+        kind: msg.kind,
+        sdp: msg.sdp,
+      });
+      return;
+    }
+    if (msg.kind === 'ice') {
+      const candidate = sanitizeIceCandidate(msg.candidate);
+      if (candidate === undefined) return; // malformed; null = end-of-candidates, relayed
+      this.send(recipient.ws, {
+        type: 'voice_signal',
+        from: player.id,
+        kind: 'ice',
+        candidate,
+      });
+    }
+  }
+
   private getJoinedPlayerCount(): number {
     let n = 0;
     for (const p of this.playersById.values()) if (p.joined) n++;
@@ -3647,6 +3724,65 @@ export class GameServer {
       // Ignore broken socket
     }
   }
+}
+
+/** Sliding-window rate limit: true (and records) if under the cap. */
+function rateLimit(times: number[], now: number, max: number, windowMs: number): boolean {
+  while (times.length > 0 && now - times[0] >= windowMs) times.shift();
+  if (times.length >= max) return false;
+  times.push(now);
+  return true;
+}
+
+/**
+ * Validate + rebuild an ICE candidate from known fields only.
+ * Returns the sanitized candidate, null for end-of-candidates, or
+ * undefined for malformed input (dropped).
+ */
+function sanitizeIceCandidate(raw: unknown): VoiceIceCandidate | null | undefined {
+  if (raw === null) return null;
+  if (typeof raw !== 'object' || raw === undefined) return undefined;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.candidate !== 'string' || c.candidate.length > 1024) return undefined;
+  if (c.sdpMid !== null && c.sdpMid !== undefined &&
+      (typeof c.sdpMid !== 'string' || c.sdpMid.length > 64)) return undefined;
+  if (c.sdpMLineIndex !== null && c.sdpMLineIndex !== undefined &&
+      (!Number.isInteger(c.sdpMLineIndex) ||
+        (c.sdpMLineIndex as number) < 0 || (c.sdpMLineIndex as number) > 16)) return undefined;
+  if (c.usernameFragment !== null && c.usernameFragment !== undefined &&
+      (typeof c.usernameFragment !== 'string' || c.usernameFragment.length > 256)) return undefined;
+  return {
+    candidate: c.candidate,
+    sdpMid: (c.sdpMid as string | null | undefined) ?? null,
+    sdpMLineIndex: (c.sdpMLineIndex as number | null | undefined) ?? null,
+    usernameFragment: (c.usernameFragment as string | null | undefined) ?? null,
+  };
+}
+
+/**
+ * ICE servers handed to clients in `welcome`: public STUN always,
+ * plus TURN when configured via env (TURN_URL, comma-separated for
+ * multiple URLs, TURN_USERNAME, TURN_CREDENTIAL). No secrets in the
+ * repo. Note TURN credentials are necessarily visible to joined
+ * clients, so prefer ephemeral/time-limited credentials from a
+ * coturn REST setup or a provider like Twilio over a static password.
+ */
+function voiceIceServers(): VoiceIceServer[] {
+  const servers: VoiceIceServer[] = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+  ];
+  const turnUrl = process.env.TURN_URL || process.env.TURN_URLS;
+  if (turnUrl) {
+    const urls = turnUrl.split(',').map((u) => u.trim()).filter(Boolean);
+    if (urls.length > 0) {
+      servers.push({
+        urls,
+        username: process.env.TURN_USERNAME || undefined,
+        credential: process.env.TURN_CREDENTIAL || undefined,
+      });
+    }
+  }
+  return servers;
 }
 
 function intersectRaySphere(

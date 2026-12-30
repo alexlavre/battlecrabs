@@ -27,6 +27,9 @@ const lobbyStatusPill = document.getElementById('lobby-status-pill')!;
 const hud = document.getElementById('hud')!;
 const hudCounts = document.getElementById('hud-counts')!;
 const muteBtn = document.getElementById('mute-btn')!;
+const voiceEnableBtn = document.getElementById('voice-enable-btn') as HTMLButtonElement;
+const voiceMicBtn = document.getElementById('voice-mic-btn') as HTMLButtonElement;
+const voiceHearBtn = document.getElementById('voice-hear-btn') as HTMLButtonElement;
 const helpBtn = document.getElementById('help-btn')!;
 const helpOverlay = document.getElementById('help-overlay')!;
 const helpCloseBtn = document.getElementById('help-close-btn')!;
@@ -331,7 +334,7 @@ function applyTouchCopy(): void {
   if (footer) {
     footer.innerHTML =
       '<span><b>Stick</b> Move</span><span>·</span><span><b>Drag</b> Look</span><span>·</span>' +
-      '<span><b>FIRE</b> Shoot</span><span>·</span><span><b>ROLL</b> Dodge</span><span>·</span>' +
+      '<span><b>FIRE</b> Shoot</span><span>·</span><span><b>ROLL</b> Dodge</span><span>·</span><span><b>🎙️ Hold</b> Talk</span><span>·</span>' +
       '<span><b>HOLD</b> Hide / Loot</span><span>·</span><span>Best in landscape</span>';
   }
   helpBtn.innerHTML = 'Controls';
@@ -443,6 +446,41 @@ muteBtn.addEventListener('click', (e) => {
   muteBtn.textContent = muted ? '🔇' : '🔊';
 });
 
+// Proximity voice: explicit enable on the menu (mic permission is
+// only ever requested here or on the first push-to-talk press).
+voiceEnableBtn.addEventListener('click', async () => {
+  voiceEnableBtn.disabled = true;
+  voiceEnableBtn.textContent = '🎙️ Asking for microphone…';
+  const ok = await engine.enableVoiceMic();
+  voiceEnableBtn.textContent = ok
+    ? touchMode
+      ? '🎙️ Voice ready — hold the mic button to talk'
+      : '🎙️ Voice ready — hold Z to talk'
+    : '🎙️ Microphone unavailable — tap to retry';
+  voiceEnableBtn.disabled = false;
+});
+
+// HUD mic button is push-to-talk: hold, speak, release.
+const voicePttDown = (e: PointerEvent) => {
+  e.preventDefault();
+  e.stopPropagation();
+  engine.sound.unlock();
+  engine.setVoicePtt(true);
+};
+const voicePttUp = (e: PointerEvent) => {
+  e.preventDefault();
+  engine.setVoicePtt(false);
+};
+voiceMicBtn.addEventListener('pointerdown', voicePttDown);
+voiceMicBtn.addEventListener('pointerup', voicePttUp);
+voiceMicBtn.addEventListener('pointerleave', voicePttUp);
+voiceMicBtn.addEventListener('pointercancel', voicePttUp);
+voiceMicBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+voiceHearBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  engine.toggleVoiceHearMuted();
+});
+
 helpBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   toggleHelp();
@@ -468,6 +506,16 @@ function renderHud(data: HudUpdateData): void {
   }
 
   touchControls?.updateHud(data);
+  voiceMicBtn.classList.toggle('voice-speaking', data.voice.speaking);
+  voiceMicBtn.classList.toggle('voice-ptt-held', data.voice.pttHeld);
+  voiceMicBtn.textContent =
+    data.voice.micState === 'denied' || data.voice.micState === 'unsupported'
+      ? '🚫🎙️'
+      : data.voice.speaking
+        ? '🎙️💬'
+        : '🎙️';
+  voiceHearBtn.textContent = data.voice.hearMuted ? '🔇👂' : '👂';
+  voiceHearBtn.classList.toggle('voice-hear-muted', data.voice.hearMuted);
   if (!data.joined) return;
 
   // Cinematic join: letterbox + title only, every other HUD element
@@ -519,7 +567,7 @@ function renderHud(data: HudUpdateData): void {
         return `
           <div class="lb-row ${isMe ? 'me' : ''}" title="${entry.respects ? `🫡 ${entry.respects} respects paid` : ''}">
             <span>${rank}</span>
-            <span class="lb-name">${escapeHtml(entry.name)}</span>
+            <span class="lb-name">${escapeHtml(entry.name)}${data.voiceSpeakingIds.includes(entry.id) ? ' 🎙️' : ''}</span>
             <span class="lb-score">${entry.score}</span>
           </div>
         `;
